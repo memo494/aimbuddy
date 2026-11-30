@@ -157,6 +157,11 @@
     <string name="s_count">Target count</string>
     <string name="s_snap_line">Line to nearest target</string>
     <string name="s_performance">Performance readout</string>
+    <string name="s_mode">Mode</string>
+    <string name="s_mode_balanced">Balanced</string>
+    <string name="s_mode_fastest">Fastest lock</string>
+    <string name="s_mode_battery">Battery saver</string>
+    <string name="s_mode_footer">A mode sets detection confidence, detection area, aim strength, aim reach and the performance readout together. Changing any of them by hand leaves no mode selected.</string>
     <string name="s_confidence">Detection confidence</string>
     <string name="s_detect_with">Find targets with</string>
     <string name="s_detect_model">Model</string>
@@ -225,6 +230,8 @@
     <string name="about_source">Source code on GitHub</string>
     <string name="about_license">License</string>
     <string name="about_notices">Open source notices</string>
+    <string name="s_export_log">Export session log</string>
+    <string name="s_export_failed">Could not export the session log.</string>
     <string name="about_updates">Updates</string>
     <string name="about_updates_check">Check now</string>
     <string name="about_updates_checking">Checking</string>

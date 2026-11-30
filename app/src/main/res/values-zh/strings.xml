@@ -155,6 +155,11 @@
     <string name="s_count">目标数量</string>
     <string name="s_snap_line">指向最近目标的线</string>
     <string name="s_performance">性能读数</string>
+    <string name="s_mode">模式</string>
+    <string name="s_mode_balanced">均衡</string>
+    <string name="s_mode_fastest">最快锁定</string>
+    <string name="s_mode_battery">省电</string>
+    <string name="s_mode_footer">模式会同时设置检测置信度、检测区域、瞄准强度、瞄准范围和性能读数。手动更改其中任何一项后，将不再选中任何模式。</string>
     <string name="s_confidence">检测置信度</string>
     <string name="s_detect_with">查找目标的方式</string>
     <string name="s_detect_model">模型</string>
@@ -223,6 +228,8 @@
     <string name="about_source">GitHub 上的源代码</string>
     <string name="about_license">许可证</string>
     <string name="about_notices">开源声明</string>
+    <string name="s_export_log">导出会话日志</string>
+    <string name="s_export_failed">无法导出会话日志。</string>
     <string name="about_updates">更新</string>
     <string name="about_updates_check">立即检查</string>
     <string name="about_updates_checking">正在检查</string>

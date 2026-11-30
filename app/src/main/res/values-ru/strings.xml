@@ -155,6 +155,11 @@
     <string name="s_count">Число целей</string>
     <string name="s_snap_line">Линия к ближайшей цели</string>
     <string name="s_performance">Показатели работы</string>
+    <string name="s_mode">Режим</string>
+    <string name="s_mode_balanced">Сбалансированный</string>
+    <string name="s_mode_fastest">Самый быстрый захват</string>
+    <string name="s_mode_battery">Экономия батареи</string>
+    <string name="s_mode_footer">Режим задаёт вместе уверенность обнаружения, область обнаружения, силу прицеливания, дальность прицеливания и показатели работы. Если изменить любой из них вручную, не будет выбран ни один режим.</string>
     <string name="s_confidence">Уверенность обнаружения</string>
     <string name="s_detect_with">Искать цели по</string>
     <string name="s_detect_model">Модели</string>
@@ -223,6 +228,8 @@
     <string name="about_source">Исходный код на GitHub</string>
     <string name="about_license">Лицензия</string>
     <string name="about_notices">Уведомления об открытом коде</string>
+    <string name="s_export_log">Экспорт журнала сеанса</string>
+    <string name="s_export_failed">Не удалось экспортировать журнал сеанса.</string>
     <string name="about_updates">Обновления</string>
     <string name="about_updates_check">Проверить</string>
     <string name="about_updates_checking">Проверка</string>

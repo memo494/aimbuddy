@@ -19,6 +19,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.app.AppCompatDelegate
+import androidx.core.content.FileProvider
 import androidx.core.content.edit
 import androidx.core.net.toUri
 import androidx.compose.animation.AnimatedContent
@@ -68,6 +69,7 @@ import com.aimbuddy.update.UpdateProblem
 import com.aimbuddy.update.UpdateState
 import com.aimbuddy.update.UpdateStatus
 import rikka.shizuku.Shizuku
+import java.io.File
 
 /** The screens the app moves between. */
 private enum class Screen { HOME, MODELS, SETTINGS, TOUCH }
@@ -327,6 +329,7 @@ class MainActivity : AppCompatActivity() {
                                 touchReturn = Screen.SETTINGS
                                 screen = Screen.TOUCH
                             },
+                            exportSessionLog = { exportSessionLog() },
                         ),
                         listState = settingsListState,
                         onBack = { screen = Screen.HOME },
@@ -570,6 +573,36 @@ class MainActivity : AppCompatActivity() {
         } catch (e: ActivityNotFoundException) {
             viewModel.post(UiMessage(R.string.no_browser))
         }
+    }
+
+    /**
+     * Writes the session's Pipeline lines to a file and offers it to the player to share, so a
+     * slow or hot session can be looked at away from the phone. The file is written off the main
+     * thread and overwritten on every export; the share sheet itself opens on the main thread.
+     */
+    private fun exportSessionLog() {
+        Thread {
+            try {
+                val file = File(cacheDir, "aimbuddy-session-log.txt")
+                file.writeText(NativeBridge.sessionLog())
+                val uri = FileProvider.getUriForFile(this, "$packageName.fileprovider", file)
+                val share = Intent(Intent.ACTION_SEND).apply {
+                    type = "text/plain"
+                    putExtra(Intent.EXTRA_STREAM, uri)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                runOnUiThread {
+                    try {
+                        startActivity(Intent.createChooser(share, getString(R.string.s_export_log)))
+                    } catch (e: ActivityNotFoundException) {
+                        viewModel.post(UiMessage(R.string.s_export_failed))
+                    }
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "Could not export the session log", e)
+                runOnUiThread { viewModel.post(UiMessage(R.string.s_export_failed)) }
+            }
+        }.start()
     }
 
     private companion object {

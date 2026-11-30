@@ -496,6 +496,47 @@ int forgetARunner(Tracker& tracker) {
     return views[0].id;
 }
 
+TEST(tracker_counts_a_confirmed_target_it_forgets_as_a_lock_loss) {
+    Tracker tracker;
+    for (int frame = 0; frame < 8; ++frame) {
+        Detection d = box(400.0f, 300.0f, 60.0f, 180.0f, 0.9f);
+        tracker.update(&d, 1, frame * 16 * kMs, nullptr);
+    }
+    CHECK(tracker.lockLost() == 0);
+    // Nothing from here on; past the coast time the target is forgotten for good.
+    for (int frame = 8; frame < 40; ++frame) {
+        tracker.update(nullptr, 0, frame * 16 * kMs, nullptr);
+    }
+    CHECK(drawnCount(tracker, 40 * 16 * kMs) == 0);
+    CHECK(tracker.lockLost() == 1);
+    CHECK(tracker.lockReacquired() == 0);
+}
+
+TEST(tracker_does_not_count_a_tentative_target_as_a_lock_loss) {
+    Tracker tracker;
+    Detection d = box(400.0f, 300.0f, 60.0f, 180.0f, 0.9f);
+    tracker.update(&d, 1, 0, nullptr);   // seen once: never confirmed, never locked
+    tracker.update(nullptr, 0, 16 * kMs, nullptr);
+    CHECK(drawnCount(tracker, 16 * kMs) == 0);
+    CHECK(tracker.lockLost() == 0);
+}
+
+TEST(tracker_counts_a_recalled_target_as_reacquired) {
+    Tracker tracker;
+    TrackView views[aimbuddy::kMaxTracks];
+    const int id = forgetARunner(tracker);
+    CHECK(tracker.lockLost() == 1);
+    CHECK(tracker.lockReacquired() == 0);
+    const int64_t back = 68 * 16 * kMs;
+    const float runnerX = 300.0f + 300.0f * static_cast<float>(back) * 1e-9f;
+    Detection d = box(runnerX, 400.0f, 60.0f, 180.0f, 0.9f);
+    tracker.update(&d, 1, back, nullptr);
+    CHECK(tracker.snapshot(back, views, aimbuddy::kMaxTracks) == 1);
+    CHECK(views[0].id == id);
+    CHECK(tracker.lockLost() == 1);
+    CHECK(tracker.lockReacquired() == 1);
+}
+
 TEST(tracker_knows_a_runner_again_after_cover_too_long_to_follow_it_through) {
     // Hidden for 0.6 s, longer than a missed target is kept, the runner comes out where its path leads. It is the same
     // target: drawn on its first detection, under its old identity, at its pace. A box far off that path, listed
