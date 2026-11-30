@@ -265,14 +265,21 @@ constexpr float kReadoutTopEm = 4.4f;
 constexpr float kReadoutPaddingEm = 0.3f;
 
 /// Draws how many detections finish each second, how old the picture is when its targets are ready,
-/// and which processor runs the network, in a small label at the top right.
+/// and which processor runs the network, in a small label at the top right. While the phone is hot
+/// and detection is throttled it also says at what rate, so a low number reads as the phone
+/// protecting itself rather than the detector failing.
 void drawPerformanceReadout(ImDrawList* list, const ImVec2& windowSize) {
     const aimbuddy::DetectionPipeline::Stats stats = aimbuddy::pipeline().stats();
     char text[64];
     const bool gpu = std::strncmp(stats.backend, "GPU", 3) == 0;
     const bool colour = std::strcmp(stats.backend, "Colour") == 0;
-    std::snprintf(text, sizeof(text), "%.0f/s  %.0f ms  %s", stats.detectionsPerSecond, stats.frameAgeMs,
-                  stats.backend[0] == '\0' ? "" : (colour ? "Colour" : (gpu ? "GPU" : "CPU")));
+    const char* backend = stats.backend[0] == '\0' ? "" : (colour ? "Colour" : (gpu ? "GPU" : "CPU"));
+    if (stats.maxRatePerSecond > 0.0f) {
+        std::snprintf(text, sizeof(text), "%.0f/s  %.0f ms  %s  max %.0f/s", stats.detectionsPerSecond,
+                      stats.frameAgeMs, backend, stats.maxRatePerSecond);
+    } else {
+        std::snprintf(text, sizeof(text), "%.0f/s  %.0f ms  %s", stats.detectionsPerSecond, stats.frameAgeMs, backend);
+    }
     ImFont* font = ImGui::GetFont();
     const float size = ImGui::GetFontSize();
     const float padding = kReadoutPaddingEm * size;
@@ -1149,6 +1156,13 @@ bool drawInfoTab(Settings& s, int bodyCount) {
     ImGui::Text("%s: %.0f", T(Key::InfoOverlayFps), g_measuredFps);
     ImGui::Text("%s: %.0f", T(Key::InfoDetectionsPerSecond), stats.detectionsPerSecond);
     ImGui::Text("%s: %.0f ms (%s)", T(Key::InfoDelay), stats.frameAgeMs, stats.backend);
+    const Key thermalKey = stats.maxRatePerSecond <= 0.0f    ? Key::InfoThermalCool
+                           : stats.maxRatePerSecond < 30.0f  ? Key::InfoThermalHot
+                                                             : Key::InfoThermalWarm;
+    ImGui::Text("%s: %s", T(Key::InfoThermal), T(thermalKey));
+    ImGui::Text("%s: %llu (%llu %s)", T(Key::InfoLockLosses),
+                static_cast<unsigned long long>(stats.lockLost),
+                static_cast<unsigned long long>(stats.lockReacquired), T(Key::InfoLockReacquired));
     ImGui::Text("%s: %d", T(Key::InfoTargets), bodyCount);
     ImGui::Text("%s: %dx%d", T(Key::InfoScreen), g_windowWidth, g_windowHeight);
     ImGui::TextDisabled("github.com/1337XCode/AimBuddy");
