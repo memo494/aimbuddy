@@ -33,6 +33,11 @@ enum class Request : uint8_t {
     kAimUp = 8,      ///< Lift the extra finger.
     kPing = 9,       ///< Heartbeat. The helper lets go of the touchscreen if these stop.
     kQuit = 10,      ///< Shut down.
+    // The trigger bot's fire finger is a second extra finger, so its requests are new values
+    // rather than a new version: an older helper ignores what it does not know and the aim
+    // still works, only the fire does not.
+    kFireDown = 11,  ///< a, b: position (float bits) in display pixels.
+    kFireUp = 12,    ///< Lift the fire finger.
 };
 
 /// What the helper tells the app.

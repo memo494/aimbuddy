@@ -38,6 +38,17 @@ TEST(settings_survive_a_round_trip) {
     original.actuationDelayMs = 72.0f;
     original.invertY = true;
     original.anchorX = 0.6f;
+    original.triggerEnabled = true;
+    original.triggerMode = 1;
+    original.triggerFireX = 0.85f;
+    original.triggerFireY = 0.75f;
+    original.triggerHoldMs = 80.0f;
+    original.triggerReleaseMs = 120.0f;
+    original.triggerMaxHoldMs = 1500.0f;
+    original.triggerCooldownMs = 400.0f;
+    original.triggerBurstRounds = 5;
+    original.triggerTapMs = 100.0f;
+    original.triggerTapIntervalMs = 250.0f;
     original.touchBackend = 2;
     original.language = 2;
 
@@ -63,6 +74,17 @@ TEST(settings_survive_a_round_trip) {
     CHECK_NEAR(loaded.actuationDelayMs, 72.0, 1e-4);
     CHECK(loaded.invertY);
     CHECK_NEAR(loaded.anchorX, 0.6, 1e-6);
+    CHECK(loaded.triggerEnabled);   // the trigger is saved, like the assist it is switched off again at the next start
+    CHECK(loaded.triggerMode == 1);
+    CHECK_NEAR(loaded.triggerFireX, 0.85, 1e-6);
+    CHECK_NEAR(loaded.triggerFireY, 0.75, 1e-6);
+    CHECK_NEAR(loaded.triggerHoldMs, 80.0, 1e-4);
+    CHECK_NEAR(loaded.triggerReleaseMs, 120.0, 1e-4);
+    CHECK_NEAR(loaded.triggerMaxHoldMs, 1500.0, 1e-4);
+    CHECK_NEAR(loaded.triggerCooldownMs, 400.0, 1e-4);
+    CHECK(loaded.triggerBurstRounds == 5);
+    CHECK_NEAR(loaded.triggerTapMs, 100.0, 1e-4);
+    CHECK_NEAR(loaded.triggerTapIntervalMs, 250.0, 1e-4);
     CHECK(loaded.touchBackend == 2);
     CHECK(loaded.language == 2);
 }
@@ -90,6 +112,22 @@ TEST(settings_are_clamped_when_read) {
     CHECK(loaded.aimAfterLanding == 1);
     CHECK(loaded.aimSwitching == 0);
     CHECK(loaded.snapLineFrom == 2);
+}
+
+TEST(trigger_settings_are_clamped_when_read) {
+    const Settings loaded = SettingsStore::parse(
+        "triggerMode=9\ntriggerFireX=2\ntriggerFireY=-1\ntriggerHoldMs=999\ntriggerReleaseMs=-5\n"
+        "triggerMaxHoldMs=1\ntriggerCooldownMs=9999\ntriggerBurstRounds=0\ntriggerTapMs=1\ntriggerTapIntervalMs=50\n");
+    CHECK(loaded.triggerMode == 2);
+    CHECK_NEAR(loaded.triggerFireX, 0.95, 1e-6);
+    CHECK_NEAR(loaded.triggerFireY, 0.05, 1e-6);
+    CHECK_NEAR(loaded.triggerHoldMs, 500.0, 1e-4);
+    CHECK_NEAR(loaded.triggerReleaseMs, 0.0, 1e-4);
+    CHECK_NEAR(loaded.triggerMaxHoldMs, 200.0, 1e-4);
+    CHECK_NEAR(loaded.triggerCooldownMs, 2000.0, 1e-4);
+    CHECK(loaded.triggerBurstRounds == 1);
+    CHECK_NEAR(loaded.triggerTapMs, 40.0, 1e-4);
+    CHECK_NEAR(loaded.triggerTapIntervalMs, 100.0, 1e-4);
 }
 
 TEST(a_value_that_is_not_a_number_keeps_the_default_when_read) {

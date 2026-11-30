@@ -225,7 +225,8 @@ bool TouchServer::openDevices(Reason* reason) {
     say("touchscreen %s \"%s\": %d slots, %d x %d", screenInfo_.path.c_str(), screenInfo_.name.c_str(),
         screenInfo_.device.slotCount, x.maximum - x.minimum + 1, y.maximum - y.minimum + 1);
 
-    if (const int error = virtual_.create(screenInfo_, screenInfo_.device.slotCount + 1); error != 0) {
+    // The merged screen has two extra slots: the assist's finger and the trigger bot's fire finger.
+    if (const int error = virtual_.create(screenInfo_, screenInfo_.device.slotCount + 2); error != 0) {
         say("cannot create the virtual touchscreen: %s", std::strerror(error));
         *reason = Reason::kVirtualDeviceDenied;
         return false;
@@ -488,6 +489,10 @@ bool TouchServer::handleRequest(const RequestPacket& packet) {
         case Request::kAimUp:
             handleAim(packet);
             break;
+        case Request::kFireDown:
+        case Request::kFireUp:
+            handleFire(packet);
+            break;
         case Request::kPing:
             break;   // arriving is the whole message: lastRequestNs_ was refreshed
         case Request::kQuit:
@@ -518,6 +523,26 @@ void TouchServer::handleAim(const RequestPacket& packet) {
         } else {
             mux_->aimMove(raw.x, raw.y);
         }
+    }
+    checkVirtualDevice();
+}
+
+/// The trigger bot's fire finger: the same conversion as the aim finger, in its own slot. A fire
+/// request that arrives while the screen is not merged is ignored, like an aim request.
+void TouchServer::handleFire(const RequestPacket& packet) {
+    if (phase_ != Phase::kMerging || !display_.isKnown()) {
+        return;
+    }
+    if (static_cast<Request>(packet.type) == Request::kFireUp) {
+        mux_->fireUp();
+    } else {
+        const float x = bitsToFloat(packet.a);
+        const float y = bitsToFloat(packet.b);
+        if (!std::isfinite(x) || !std::isfinite(y)) {
+            return;
+        }
+        const RawPoint raw = displayToRaw(x, y, display_.width, display_.height, display_.rotation, rawRange_);
+        mux_->fireDown(raw.x, raw.y);
     }
     checkVirtualDevice();
 }

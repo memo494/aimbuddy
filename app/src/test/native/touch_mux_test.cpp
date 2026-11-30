@@ -11,7 +11,8 @@ using namespace aimbuddy::touch::evdev;
 namespace {
 
 constexpr int kRealSlots = 10;
-constexpr int kAimSlot = kRealSlots;   // the merged screen's extra slot
+constexpr int kAimSlot = kRealSlots;        // the merged screen's first extra slot
+constexpr int kFireSlot = kRealSlots + 1;   // the merged screen's second extra slot
 constexpr int kMaxX = 8639;
 constexpr int kMaxY = 19199;
 
@@ -223,7 +224,7 @@ private:
 /// A multiplexer with a reader on its output and a fake screen on its input.
 struct Rig {
     Rig() : Rig(makeDeviceInfo()) {}
-    explicit Rig(const TouchDeviceInfo& info) : reader(kRealSlots + 1), mux(info, &reader), screen(&mux) {}
+    explicit Rig(const TouchDeviceInfo& info) : reader(kRealSlots + 2), mux(info, &reader), screen(&mux) {}
 
     StreamReader reader;
     TouchMux mux;
@@ -492,12 +493,91 @@ TEST(mux_lifts_every_finger_on_release) {
     rig.screen.down(0, 1, 100, 100);
     rig.screen.down(1, 2, 300, 300);
     rig.mux.aimDown(500, 500);
+    rig.mux.fireDown(6000, 9000);
     rig.mux.releaseAll();
 
     CHECK(rig.reader.lastFrame().contacts.empty());
     CHECK(!rig.reader.lastFrame().buttonTouch);
     CHECK(!rig.mux.isAimDown());
+    CHECK(!rig.mux.isFireDown());
     CHECK(rig.mux.realContactCount() == 0);
+    CHECK(rig.reader.problems().empty());
+}
+
+TEST(mux_adds_the_fire_finger_in_its_own_slot) {
+    Rig rig;
+    rig.screen.down(0, 5, 1000, 2000);
+    rig.mux.fireDown(6000, 9000);
+
+    const SeenFrame& both = rig.reader.lastFrame();
+    CHECK(both.contacts.size() == 2);
+    CHECK(both.xIn(0) == 1000);
+    CHECK(both.has(kFireSlot));
+    CHECK(both.xIn(kFireSlot) == 6000 && both.yIn(kFireSlot) == 9000);
+    CHECK(both.idIn(kFireSlot) != 5);
+    CHECK(rig.mux.isFireDown());
+    CHECK(!rig.mux.isAimDown());
+
+    rig.mux.fireUp();
+    CHECK(rig.reader.lastFrame().contacts.size() == 1);
+    CHECK(rig.reader.lastFrame().buttonTouch);
+    CHECK(!rig.mux.isFireDown());
+    CHECK(rig.reader.problems().empty());
+}
+
+TEST(mux_keeps_the_aim_and_fire_fingers_apart) {
+    Rig rig;
+    rig.screen.down(0, 1, 100, 100);
+    rig.mux.aimDown(500, 500);
+    rig.mux.fireDown(6000, 9000);
+
+    const SeenFrame& all = rig.reader.lastFrame();
+    CHECK(all.contacts.size() == 3);
+    CHECK(all.xIn(kAimSlot) == 500 && all.yIn(kAimSlot) == 500);
+    CHECK(all.xIn(kFireSlot) == 6000 && all.yIn(kFireSlot) == 9000);
+    CHECK(all.idIn(kAimSlot) != all.idIn(kFireSlot));
+    CHECK(all.idIn(kAimSlot) != 1 && all.idIn(kFireSlot) != 1);
+
+    rig.mux.aimUp();   // lifting one extra finger leaves the other down
+    const SeenFrame& left = rig.reader.lastFrame();
+    CHECK(left.contacts.size() == 2);
+    CHECK(left.has(kFireSlot));
+    CHECK(!left.has(kAimSlot));
+    CHECK(left.buttonTouch);
+
+    rig.mux.fireUp();
+    CHECK(rig.reader.lastFrame().contacts.size() == 1);
+    CHECK(rig.reader.problems().empty());
+}
+
+TEST(mux_keeps_the_touch_button_down_while_either_extra_finger_is_down) {
+    Rig rig;
+    rig.mux.aimDown(500, 500);
+    rig.mux.fireDown(6000, 9000);
+    rig.mux.aimUp();
+    CHECK(rig.reader.lastFrame().buttonTouch);
+    CHECK(rig.reader.lastFrame().contacts.size() == 1);
+    rig.mux.fireUp();
+    CHECK(!rig.reader.lastFrame().buttonTouch);
+    CHECK(rig.reader.lastFrame().contacts.empty());
+    CHECK(rig.reader.problems().empty());
+}
+
+TEST(mux_gives_the_fire_finger_a_new_id_each_time) {
+    Rig rig;
+    rig.mux.fireDown(6000, 9000);
+    const int first = rig.reader.lastFrame().idIn(kFireSlot);
+    rig.mux.fireUp();
+    rig.mux.fireDown(6000, 9000);
+    CHECK(rig.reader.lastFrame().idIn(kFireSlot) != first);
+    CHECK(rig.reader.problems().empty());
+}
+
+TEST(mux_keeps_the_fire_finger_inside_the_screen) {
+    Rig rig;
+    rig.mux.fireDown(-50, 999999);
+    CHECK(rig.reader.lastFrame().xIn(kFireSlot) == 0);
+    CHECK(rig.reader.lastFrame().yIn(kFireSlot) == kMaxY);
     CHECK(rig.reader.problems().empty());
 }
 
@@ -695,9 +775,9 @@ TEST(mux_files_a_first_finger_that_names_no_slot_under_the_slot_the_kernel_is_at
     CHECK(rig.reader.problems().empty());
 }
 
-TEST(mux_declares_one_slot_more_than_the_real_screen) {
+TEST(mux_declares_two_slots_more_than_the_real_screen) {
     Rig rig;
-    CHECK(rig.mux.mergedSlotCount() == kRealSlots + 1);
+    CHECK(rig.mux.mergedSlotCount() == kRealSlots + 2);
 }
 
 TEST(device_info_must_be_a_protocol_b_touchscreen) {

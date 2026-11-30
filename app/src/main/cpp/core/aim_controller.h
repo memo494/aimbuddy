@@ -60,6 +60,23 @@ struct AimSettings {
     float recoilControlPxS = 0.0f;      ///< Steady downward finger drag (finger px/s) while engaged on a target, to
                                         ///< counter the view's climb during sustained fire. 0 disables it; the player
                                         ///< tunes it per weapon, since muzzle flash hides the climb from the camera.
+
+    // --- Trigger bot (auto-fire) ---
+    // A second extra finger that presses the game's fire button once the aim has stayed on a locked
+    // target. It is a child of the assist: it only fires while the assist is on, and it starts off
+    // on every run. Auto-fire is the riskiest feature for a ban: a finger that lands the instant
+    // the crosshair is on target is easy to tell from a human's.
+    bool triggerEnabled = false;        ///< Fire automatically when the aim is on a locked target.
+    int triggerMode = 0;                ///< 0 hold the fire button, 1 fixed bursts, 2 single taps.
+    float triggerHoldMs = 50.0f;        ///< On-target hold before the fire finger goes down, in milliseconds.
+    float triggerReleaseMs = 100.0f;   ///< Off-target grace before the fire finger lifts, in milliseconds.
+    float triggerMaxHoldMs = 2000.0f;   ///< Longest a hold may last before it lifts for a cooldown, in milliseconds.
+    float triggerCooldownMs = 500.0f;   ///< Rest between holds and between bursts, in milliseconds.
+    int triggerBurstRounds = 3;         ///< Taps in one burst, in burst mode.
+    float triggerTapMs = 80.0f;         ///< How long the fire finger stays down for one tap, in milliseconds.
+    float triggerTapIntervalMs = 300.0f;   ///< Time between tap starts, in tap and burst mode, in milliseconds.
+    float fireX = 0.0f;                 ///< Where the fire button is, display pixels. Set from the player's fractions.
+    float fireY = 0.0f;
 };
 
 /// What the controller wants done with the assist's finger this step.
@@ -70,10 +87,20 @@ enum class AimAction : uint8_t {
     kTouchUp,    ///< Lift the finger.
 };
 
+/// What the controller wants done with the trigger bot's fire finger this step.
+enum class TriggerAction : uint8_t {
+    kNone,      ///< Nothing to do: the fire finger stays as it is.
+    kFireDown,  ///< Put the fire finger down at (fireX, fireY).
+    kFireUp,    ///< Lift the fire finger.
+};
+
 struct AimOutput {
     AimAction action = AimAction::kNone;
     float x = 0.0f;
     float y = 0.0f;
+    TriggerAction trigger = TriggerAction::kNone;   ///< What to do with the fire finger, if anything.
+    float fireX = 0.0f;                             ///< Where the fire button is, display pixels.
+    float fireY = 0.0f;
 };
 
 /// What the player is doing with their own hands, when it is known.
@@ -96,6 +123,7 @@ struct AimTelemetry {
     float deadFingerPx = 0.0f;  ///< For the latest such time: how far the finger had moved (net, along its main axis)...
     float deadSlidePx = 0.0f;   ///< ...and how far the scene had slid along it.
     int giveUps = 0;            ///< Times a target was given up on because it did not come closer however the camera turned.
+    bool firing = false;        ///< The trigger bot's fire finger is down.
 };
 
 /**
@@ -170,6 +198,9 @@ public:
     void forgetScene();
 
     bool isTouching() const { return touching_; }
+
+    /// True while the trigger bot's fire finger is down. Read from the thread that calls step().
+    bool isTriggerFiring() const { return triggerDown_; }
 
     /// Id of the target being followed, or -1. Safe to read from other threads.
     int lockedTrackId() const { return lockedId_.load(std::memory_order_relaxed); }
@@ -251,6 +282,15 @@ private:
     AimOutput lift();
     void noteFinger();
 
+    // Trigger bot: what to do with the fire finger this step. `pursuit` is null when there is no
+    // target being followed; the decision is then to hold the fire for the release grace and then lift it.
+    // `releaseNow` lifts the fire finger at once (a decoy, a dead finger, the assist switched off).
+    TriggerAction updateTrigger(int64_t nowNs, const Pursuit* pursuit, const PlayerInput& player, bool releaseNow);
+    void attachTrigger(AimOutput* out, int64_t nowNs, const Pursuit* pursuit, const PlayerInput& player, bool releaseNow);
+    void resetTrigger();
+    TriggerAction startTrigger(int64_t nowNs, int targetId);
+    TriggerAction continueTrigger(int64_t nowNs, bool aimGood);
+
     // Keeping the aim from swinging.
     void watchForSwinging(int64_t nowNs, float dt, const Pursuit& pursuit);
     void forgetSwinging();
@@ -299,6 +339,19 @@ private:
     // Hands off: the target the one correction was made for, and since when the crosshair has been on the target being followed.
     int landedId_ = -1;
     int64_t onTargetSinceNs_ = 0;
+
+    // Trigger bot: whether a fire sequence is running, whether the fire finger is down, and the
+    // timing of the current hold, burst or tap. A sequence keeps running through a short loss of
+    // the target (the release grace), so muzzle flash or a brief miss does not cut the fire off.
+    bool triggerActive_ = false;         ///< A hold, burst or tap sequence is running.
+    bool triggerDown_ = false;           ///< The fire finger is down.
+    int triggerLockedId_ = -1;           ///< The target the current fire sequence is for.
+    int64_t triggerOnTargetSinceNs_ = 0;   ///< Since when the aim has stayed on target without a break.
+    int64_t triggerLastGoodNs_ = 0;        ///< Last step the aim was on target (or inside the release band) and the player was not steering hard.
+    int64_t triggerFireStartNs_ = 0;       ///< When the current hold began.
+    int64_t triggerCooldownUntilNs_ = 0;   ///< No new hold or burst starts before this.
+    int triggerBurstLeft_ = 0;             ///< Taps still to fire in the current burst, counting the one in progress.
+    int64_t triggerTapChangeNs_ = 0;       ///< When the current tap or the gap between taps began.
 
     // Is the finger being answered? A run is the touches made one after another for the same pursuit: a
     // finger lifted at the edge of its circle and put down again at the anchor belongs to the same run,

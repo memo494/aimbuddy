@@ -56,6 +56,23 @@ struct Settings {
     int aimAfterLanding = 0;              ///< Once on a target: 0 keep following it, 1 one correction and then leave it to the player.
     int aimSwitching = 1;                 ///< How readily the lock moves to another target: 0 sticky, 1 balanced, 2 quick.
     float recoilControl = 0.0f;           ///< Downward finger drag (px/s) while engaged, to counter the view's climb during fire. 0 off.
+
+    // --- Trigger bot (auto-fire) ---
+    // A second extra finger that presses the game's fire button once the aim has stayed on a locked
+    // target. It is a child of the assist: it can only fire while the assist is on, and it starts
+    // off on every run. Auto-fire is the riskiest feature for a ban: a finger that lands the
+    // instant the crosshair is on target is easy to tell from a human's.
+    bool triggerEnabled = false;        ///< Fire automatically when the aim is on a locked target.
+    int triggerMode = 0;                ///< 0 hold the fire button, 1 fixed bursts, 2 single taps.
+    float triggerFireX = 0.90f;         ///< Where the fire button is, as a fraction of the display width.
+    float triggerFireY = 0.70f;         ///< Where the fire button is, as a fraction of the display height.
+    float triggerHoldMs = 50.0f;        ///< On-target hold before the fire finger goes down, in milliseconds.
+    float triggerReleaseMs = 100.0f;    ///< Off-target grace before the fire finger lifts, in milliseconds.
+    float triggerMaxHoldMs = 2000.0f;   ///< Longest a hold may last before it lifts for a cooldown, in milliseconds.
+    float triggerCooldownMs = 500.0f;   ///< Rest between holds and between bursts, in milliseconds.
+    int triggerBurstRounds = 3;         ///< Taps in one burst, in burst mode.
+    float triggerTapMs = 80.0f;         ///< How long the fire finger stays down for one tap, in milliseconds.
+    float triggerTapIntervalMs = 300.0f;   ///< Time between tap starts, in tap and burst mode, in milliseconds.
     bool autoCalibrate = true;            ///< Measure how the game answers the assist finger instead of trusting the two numbers below.
     float sceneGain = 1.5f;               ///< How far the scene slides per pixel the assist finger moves (the guess used until measured).
     float actuationDelayMs = 50.0f;       ///< How long the game takes to react to the finger (the guess used until measured).

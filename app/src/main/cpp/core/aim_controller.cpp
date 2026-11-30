@@ -111,9 +111,20 @@ constexpr float kLandedBoxFraction = 0.06f;
 constexpr float kRetryFirstS = 0.25f;
 constexpr float kRetryLongestS = 4.0f;
 
+/// Trigger bot: no fire while the player is steering this hard themselves (0 to 1), and how far past
+/// the dead zone the aim may wander while firing before the finger lifts (a multiple of it).
+constexpr float kTriggerSteeringMax = 0.5f;
+constexpr float kTriggerReleaseDeadzoneShare = 2.0f;
+
+/// The gap between taps is never shorter than this, so a tap interval below the tap length cannot
+/// ask for a second tap before the first has lifted.
+constexpr int64_t kTriggerMinTapGapNs = 20'000'000;
+
 float lerp(float a, float b, float t) { return a + (b - a) * t; }
 
 float nsToSeconds(int64_t ns) { return static_cast<float>(ns) * 1e-9f; }
+
+int64_t msToNs(float ms) { return static_cast<int64_t>(ms * 1e6f); }
 
 /**
  * Low-pass filtering of a movement command with a bounded, deceleration-aware release.
@@ -207,9 +218,12 @@ AimOutput AimController::step(int64_t nowNs, const Tracker& tracker, const Model
 
     if (releaseRequested_) {
         releaseRequested_ = false;
+        AimOutput out = lift();
+        // The assist is off: the fire finger lifts at once, with no grace.
+        attachTrigger(&out, nowNs, nullptr, player, /*releaseNow=*/true);
         forgetTarget();
         forgetFinger();
-        return lift();
+        return out;
     }
 
     const CameraResponse response = motion_->response();
@@ -222,6 +236,8 @@ AimOutput AimController::step(int64_t nowNs, const Tracker& tracker, const Model
             out = lift();
             endRun();
         }
+        // No pursuit: the fire holds through its release grace, then lifts.
+        attachTrigger(&out, nowNs, nullptr, player, /*releaseNow=*/false);
         noteFinger();
         return out;
     }
@@ -233,8 +249,10 @@ AimOutput AimController::step(int64_t nowNs, const Tracker& tracker, const Model
     watchForSwinging(nowNs, dt, pursuit);
     if (cannotCloseOn(nowNs, tracker, *pursuit.body)) {
         // Not part of the scene: let go of it and of the finger, and look for another.
-        const AimOutput out = lift();
+        AimOutput out = lift();
         endRun();
+        // A decoy is never fired at: the fire finger lifts at once, with no grace.
+        attachTrigger(&out, nowNs, nullptr, player, /*releaseNow=*/true);
         noteFinger();
         return out;
     }
@@ -244,20 +262,25 @@ AimOutput AimController::step(int64_t nowNs, const Tracker& tracker, const Model
         mayTouchAfterNs_ = nowNs + static_cast<int64_t>(wait * 1e9f);
         ++deadStreak_;
         ++telemetry_.deadFingers;
-        const AimOutput out = lift();
+        AimOutput out = lift();
         endRun();
+        // The aim finger is lifted, so the fire finger lifts with it.
+        attachTrigger(&out, nowNs, nullptr, player, /*releaseNow=*/true);
         noteFinger();
         return out;
     }
     if (settings_.afterLanding == AfterLanding::kHandsOff && hasLanded(nowNs, pursuit)) {
         // The one correction for this target has been made: hands off.
-        const AimOutput out = lift();
+        AimOutput out = lift();
         endRun();
+        // The crosshair is on the target and the lock is kept, so the trigger may still fire.
+        attachTrigger(&out, nowNs, &pursuit, player, /*releaseNow=*/false);
         noteFinger();
         return out;
     }
-    const AimOutput out = touching_ ? moveFinger(nowNs, dt, pursuit, planFingerStep(nowNs, response, pursuit, player, dt))
-                                    : putFingerDown(nowNs, pursuit);
+    AimOutput out = touching_ ? moveFinger(nowNs, dt, pursuit, planFingerStep(nowNs, response, pursuit, player, dt))
+                              : putFingerDown(nowNs, pursuit);
+    attachTrigger(&out, nowNs, &pursuit, player, /*releaseNow=*/false);
     noteFinger();
     return out;
 }
@@ -357,6 +380,148 @@ AimOutput AimController::lift() {
     fingerX_ = settings_.anchorX;
     fingerY_ = settings_.anchorY;
     return out;
+}
+
+/// Forgets a fire sequence, but not the cooldown a finished hold or burst is resting through.
+void AimController::resetTrigger() {
+    triggerActive_ = false;
+    triggerDown_ = false;
+    triggerLockedId_ = -1;
+    triggerOnTargetSinceNs_ = 0;
+    triggerLastGoodNs_ = 0;
+    triggerFireStartNs_ = 0;
+    triggerBurstLeft_ = 0;
+    triggerTapChangeNs_ = 0;
+}
+
+/// Starts a fire sequence for `targetId`: the finger goes down at the fire button.
+TriggerAction AimController::startTrigger(int64_t nowNs, int targetId) {
+    triggerActive_ = true;
+    triggerDown_ = true;
+    triggerLockedId_ = targetId;
+    triggerFireStartNs_ = nowNs;
+    triggerTapChangeNs_ = nowNs;
+    triggerBurstLeft_ = 0;
+    if (settings_.triggerMode == 1) {
+        triggerBurstLeft_ = settings_.triggerBurstRounds;
+    } else if (settings_.triggerMode == 2) {
+        triggerBurstLeft_ = 1;   // tap mode: one tap per interval
+    }
+    return TriggerAction::kFireDown;
+}
+
+/// Carries a fire sequence on: a hold lifts once it has run its course, a tap lifts after its
+/// length and the next one starts after the gap, a burst ends after its rounds and rests for the
+/// cooldown. A new tap or burst only starts while the aim is still good; a hold or a tap already
+/// in progress rides out the release grace.
+TriggerAction AimController::continueTrigger(int64_t nowNs, bool aimGood) {
+    if (settings_.triggerMode == 0) {
+        if (nsToSeconds(nowNs - triggerFireStartNs_) >= settings_.triggerMaxHoldMs / 1000.0f) {
+            triggerCooldownUntilNs_ = nowNs + msToNs(settings_.triggerCooldownMs);
+            resetTrigger();
+            return TriggerAction::kFireUp;
+        }
+        return TriggerAction::kNone;
+    }
+    if (triggerDown_) {
+        if (nsToSeconds(nowNs - triggerTapChangeNs_) < settings_.triggerTapMs / 1000.0f) {
+            return TriggerAction::kNone;
+        }
+        triggerDown_ = false;
+        triggerTapChangeNs_ = nowNs;
+        --triggerBurstLeft_;
+        if (triggerBurstLeft_ > 0) {
+            return TriggerAction::kFireUp;
+        }
+        if (settings_.triggerMode == 2) {
+            triggerBurstLeft_ = 1;   // tap mode: one tap every interval while the aim stays good
+            return TriggerAction::kFireUp;
+        }
+        triggerCooldownUntilNs_ = nowNs + msToNs(settings_.triggerCooldownMs);
+        resetTrigger();
+        return TriggerAction::kFireUp;
+    }
+    if (!aimGood) {
+        return TriggerAction::kNone;
+    }
+    const int64_t gapNs = std::max(kTriggerMinTapGapNs, msToNs(settings_.triggerTapIntervalMs - settings_.triggerTapMs));
+    if (nowNs - triggerTapChangeNs_ < gapNs) {
+        return TriggerAction::kNone;
+    }
+    triggerDown_ = true;
+    triggerTapChangeNs_ = nowNs;
+    return TriggerAction::kFireDown;
+}
+
+/// What to do with the fire finger this step.
+///
+/// The fire only starts after the aim has stayed on a locked target without a break for the hold
+/// time, and never while the player is steering hard themselves. While firing, the finger stays
+/// down while the aim is inside twice the dead zone; past that, or when the target is lost, it
+/// holds for the release grace (muzzle flash blinds the detector while firing) and then lifts.
+/// A lock that moves to another target ends the fire for the old one at once.
+TriggerAction AimController::updateTrigger(int64_t nowNs, const Pursuit* pursuit, const PlayerInput& player,
+                                           bool releaseNow) {
+    if (!settings_.triggerEnabled || releaseNow) {
+        if (triggerDown_) {
+            resetTrigger();
+            return TriggerAction::kFireUp;
+        }
+        resetTrigger();
+        return TriggerAction::kNone;
+    }
+    const bool steeringOk = player.steering <= kTriggerSteeringMax;
+    const bool onTarget = pursuit != nullptr && pursuit->onTarget() && steeringOk;
+    const bool insideReleaseBand = pursuit != nullptr && pursuit->distance <= kTriggerReleaseDeadzoneShare * pursuit->deadzone &&
+                                   steeringOk;
+    const bool good = triggerActive_ ? insideReleaseBand : onTarget;
+    if (good) {
+        triggerLastGoodNs_ = nowNs;
+    }
+    if (triggerActive_) {
+        if (pursuit != nullptr && pursuit->body->id != triggerLockedId_) {
+            if (triggerDown_) {
+                resetTrigger();
+                return TriggerAction::kFireUp;
+            }
+            resetTrigger();
+            return TriggerAction::kNone;
+        }
+        if (!good && nsToSeconds(nowNs - triggerLastGoodNs_) >= settings_.triggerReleaseMs / 1000.0f) {
+            if (triggerDown_) {
+                resetTrigger();
+                return TriggerAction::kFireUp;
+            }
+            resetTrigger();
+            return TriggerAction::kNone;
+        }
+        return continueTrigger(nowNs, good);
+    }
+    if (!onTarget) {
+        triggerOnTargetSinceNs_ = 0;
+        return TriggerAction::kNone;
+    }
+    if (triggerOnTargetSinceNs_ == 0) {
+        triggerOnTargetSinceNs_ = nowNs;
+    }
+    if (nowNs < triggerCooldownUntilNs_) {
+        return TriggerAction::kNone;
+    }
+    if (nsToSeconds(nowNs - triggerOnTargetSinceNs_) < settings_.triggerHoldMs / 1000.0f) {
+        return TriggerAction::kNone;
+    }
+    return startTrigger(nowNs, pursuit->body->id);
+}
+
+/// Carries the fire decision into the step's output, with the fire button's place on screen.
+void AimController::attachTrigger(AimOutput* out, int64_t nowNs, const Pursuit* pursuit, const PlayerInput& player,
+                                  bool releaseNow) {
+    out->trigger = updateTrigger(nowNs, pursuit, player, releaseNow);
+    if (out->trigger == TriggerAction::kFireDown) {
+        out->fireX = settings_.fireX;
+        out->fireY = settings_.fireY;
+    }
+    telemetry_.firing = triggerDown_;
 }
 
 void AimController::rankTargets(const TrackView* views, int count, const ModelProfile& profile, Candidate* best,
@@ -583,6 +748,7 @@ int AimController::keepOrSwitchLock(int64_t nowNs, const TrackView* views, const
         // comes back to it: it was let go of in between
         landedId_ = -1;
         onTargetSinceNs_ = 0;
+        triggerOnTargetSinceNs_ = 0;   // the hold that was earned on the old target counts for nothing on the new one
         return best.index;
     }
     return locked.index;

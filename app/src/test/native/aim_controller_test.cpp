@@ -1,6 +1,7 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <memory>
 
 #include "simulated_game.h"
 #include "test_harness.h"
@@ -854,4 +855,243 @@ TEST(aim_does_not_run_away_when_the_camera_cannot_be_watched_and_its_gain_is_wro
         }
         CHECK(result.finalRms < 120.0f);
     }
+}
+
+namespace {
+
+/// A confirmed target sitting exactly on the crosshair, with the trigger switched on. The aim
+/// finger never needs to move, so what the steps give back is only the trigger's doing.
+struct TriggerRig {
+    explicit TriggerRig(int mode = 0, float holdMs = 50.0f) {
+        settings = baseSettings();
+        settings.zone = AimZone::kCenter;
+        settings.triggerEnabled = true;
+        settings.triggerMode = mode;
+        settings.triggerHoldMs = holdMs;
+        settings.fireX = 2000.0f;
+        settings.fireY = 900.0f;
+        motion.setPrior({1.5f, 1.5f, 0.05f, false}, false);
+        controller = std::make_unique<AimController>(settings, &motion);
+        controller->setCrosshair(1200.0f, 540.0f);
+        for (int i = 0; i < 6; ++i) {
+            Detection d;
+            d.x = 1170.0f;
+            d.y = 450.0f;   // centre (1200, 540): exactly at the crosshair
+            d.width = 60.0f;
+            d.height = 180.0f;
+            d.score = 0.9f;
+            tracker.update(&d, 1, i * 16 * kMs, nullptr);
+        }
+    }
+
+    /// Steps at 8 ms from `fromMs` and counts the fire actions. The target is fed again every
+    /// other step, as a detector running at 60 Hz would, so the track stays alive for the run.
+    struct Count {
+        int downs = 0;
+        int ups = 0;
+        int64_t firstDownMs = -1;
+        int64_t lastDownMs = -1;
+        int64_t firstUpMs = -1;
+    };
+    Count step(int fromMs, int steps, const PlayerInput& player = PlayerInput(), bool feedTarget = true) {
+        Count count;
+        for (int i = 0; i < steps; ++i) {
+            const int64_t atMs = fromMs + i * 8;
+            if (feedTarget && i % 2 == 0) {
+                Detection d;
+                d.x = 1170.0f;
+                d.y = 450.0f;
+                d.width = 60.0f;
+                d.height = 180.0f;
+                d.score = 0.9f;
+                tracker.update(&d, 1, atMs * kMs, nullptr);
+            }
+            const AimOutput out = controller->step(atMs * kMs, tracker, profile, player);
+            if (out.trigger == TriggerAction::kFireDown) {
+                ++count.downs;
+                if (count.firstDownMs < 0) {
+                    count.firstDownMs = atMs;
+                    firstDownX = out.fireX;
+                    firstDownY = out.fireY;
+                }
+                count.lastDownMs = atMs;
+            }
+            if (out.trigger == TriggerAction::kFireUp) {
+                ++count.ups;
+                if (count.firstUpMs < 0) {
+                    count.firstUpMs = atMs;
+                }
+            }
+        }
+        return count;
+    }
+
+    AimSettings settings;
+    CameraMotion motion;
+    std::unique_ptr<AimController> controller;
+    Tracker tracker;
+    ModelProfile profile = ModelProfile::defaultsFor(1);
+    float firstDownX = 0.0f;
+    float firstDownY = 0.0f;
+};
+
+}  // namespace
+
+TEST(trigger_fires_after_the_hold_time_on_a_locked_target) {
+    TriggerRig rig;
+    const TriggerRig::Count count = rig.step(100, 26);   // 100 to 300 ms
+    CHECK(count.downs == 1);
+    CHECK(count.ups == 0);
+    CHECK(count.firstDownMs >= 148 && count.firstDownMs <= 164);   // the 50 ms hold, on the 8 ms grid
+    CHECK_NEAR(rig.firstDownX, 2000.0, 0.001);   // the fire finger goes to the fire button
+    CHECK_NEAR(rig.firstDownY, 900.0, 0.001);
+    CHECK(rig.controller->isTriggerFiring());
+    // The fire only starts while the aim is on the target.
+    CHECK(std::hypot(rig.controller->telemetry().errorX, rig.controller->telemetry().errorY) <=
+          rig.controller->telemetry().deadzone);
+}
+
+TEST(trigger_does_not_fire_before_the_hold_time) {
+    TriggerRig rig;
+    const TriggerRig::Count count = rig.step(100, 6);   // 100 to 140 ms: the 50 ms hold is not met
+    CHECK(count.downs == 0);
+    CHECK(count.ups == 0);
+    CHECK(!rig.controller->isTriggerFiring());
+}
+
+TEST(trigger_never_fires_when_off) {
+    TriggerRig rig;
+    rig.controller->setSettings([&] {
+        AimSettings settings = rig.settings;
+        settings.triggerEnabled = false;
+        return settings;
+    }());
+    const TriggerRig::Count count = rig.step(100, 26);
+    CHECK(count.downs == 0);
+    CHECK(count.ups == 0);
+    CHECK(!rig.controller->isTriggerFiring());
+}
+
+TEST(trigger_never_fires_at_a_target_that_is_not_yet_confirmed) {
+    AimSettings settings = baseSettings();
+    settings.zone = AimZone::kCenter;
+    settings.triggerEnabled = true;
+    settings.triggerHoldMs = 50.0f;
+    CameraMotion motion;
+    AimController controller(settings, &motion);
+    controller.setCrosshair(1200.0f, 540.0f);
+    Tracker tracker;
+    const ModelProfile profile = ModelProfile::defaultsFor(1);
+    for (int i = 0; i < 2; ++i) {   // two sightings: still tentative, not a target to fire at
+        Detection d;
+        d.x = 1170.0f;
+        d.y = 450.0f;
+        d.width = 60.0f;
+        d.height = 180.0f;
+        d.score = 0.9f;
+        tracker.update(&d, 1, i * 16 * kMs, nullptr);
+    }
+    int downs = 0;
+    for (int i = 0; i < 26; ++i) {
+        if (controller.step((100 + i * 8) * kMs, tracker, profile, PlayerInput()).trigger == TriggerAction::kFireDown) {
+            ++downs;
+        }
+    }
+    CHECK(downs == 0);
+    CHECK(controller.lockedTrackId() == -1);
+}
+
+TEST(trigger_never_fires_while_the_player_steers_hard) {
+    TriggerRig rig;
+    PlayerInput player;
+    player.steering = 1.0f;
+    const TriggerRig::Count count = rig.step(100, 26, player);
+    CHECK(count.downs == 0);
+    CHECK(count.ups == 0);
+    CHECK(!rig.controller->isTriggerFiring());
+}
+
+TEST(trigger_lifts_the_fire_finger_when_the_target_is_lost) {
+    TriggerRig rig;
+    const TriggerRig::Count fired = rig.step(100, 26, PlayerInput(), /*feedTarget=*/false);
+    CHECK(fired.downs == 1);
+    CHECK(rig.controller->isTriggerFiring());
+
+    // The target disappears for good: the fire holds through the release grace, then lifts.
+    TriggerRig::Count lost;
+    for (int i = 0; i < 200; ++i) {
+        rig.tracker.update(nullptr, 0, (7 + i) * 16 * kMs, nullptr);
+        const AimOutput out = rig.controller->step((101 + i * 8) * kMs, rig.tracker, rig.profile, PlayerInput());
+        if (out.trigger == TriggerAction::kFireUp) {
+            ++lost.ups;
+            if (lost.firstUpMs < 0) {
+                lost.firstUpMs = 101 + i * 8;
+            }
+        }
+        if (out.trigger == TriggerAction::kFireDown) {
+            ++lost.downs;
+        }
+    }
+    CHECK(lost.downs == 0);   // no second fire at a target that is gone
+    CHECK(lost.ups == 1);
+    // The track leaves the snapshots about 110 ms after its last sighting, and the fire then
+    // holds for the 100 ms release grace before lifting.
+    CHECK(lost.firstUpMs >= 285 && lost.firstUpMs <= 301);
+    CHECK(!rig.controller->isTriggerFiring());
+    CHECK(rig.controller->lockedTrackId() == -1);
+}
+
+TEST(trigger_release_lifts_the_fire_finger_at_once) {
+    TriggerRig rig;
+    const TriggerRig::Count fired = rig.step(100, 26);
+    CHECK(fired.downs == 1);
+    rig.controller->release();
+    const AimOutput out = rig.controller->step(308 * kMs, rig.tracker, rig.profile, PlayerInput());
+    CHECK(out.trigger == TriggerAction::kFireUp);
+    CHECK(!rig.controller->isTriggerFiring());
+}
+
+TEST(trigger_hold_mode_lifts_after_the_longest_hold_and_rests) {
+    TriggerRig rig;
+    rig.controller->setSettings([&] {
+        AimSettings settings = rig.settings;
+        settings.triggerMaxHoldMs = 200.0f;
+        settings.triggerCooldownMs = 500.0f;
+        return settings;
+    }());
+    const TriggerRig::Count count = rig.step(100, 100);   // 100 to 900 ms
+    CHECK(count.downs == 2);   // the hold, then a second one after the cooldown
+    CHECK(count.ups == 1);
+    CHECK(count.firstUpMs >= 348 && count.firstUpMs <= 364);   // 200 ms after the first down
+    CHECK(count.lastDownMs >= 848);   // not before the 500 ms cooldown is over
+    CHECK(rig.controller->isTriggerFiring());
+}
+
+TEST(trigger_burst_mode_fires_a_fixed_number_of_taps) {
+    TriggerRig rig(1);   // burst mode
+    rig.controller->setSettings([&] {
+        AimSettings settings = rig.settings;
+        settings.triggerBurstRounds = 3;
+        settings.triggerTapMs = 80.0f;
+        settings.triggerTapIntervalMs = 300.0f;
+        settings.triggerCooldownMs = 500.0f;
+        return settings;
+    }());
+    const TriggerRig::Count count = rig.step(100, 251);   // 100 to 2100 ms: two bursts
+    CHECK(count.downs == 6);
+    CHECK(count.ups == 6);
+    CHECK(rig.controller->isTriggerFiring() == false);   // the second burst has finished too
+}
+
+TEST(trigger_tap_mode_taps_repeatedly_while_on_target) {
+    TriggerRig rig(2);   // tap mode
+    rig.controller->setSettings([&] {
+        AimSettings settings = rig.settings;
+        settings.triggerTapMs = 80.0f;
+        settings.triggerTapIntervalMs = 300.0f;
+        return settings;
+    }());
+    const TriggerRig::Count count = rig.step(100, 176);   // 100 to 1500 ms: five taps
+    CHECK(count.downs == 5);
+    CHECK(count.ups == 5);
 }

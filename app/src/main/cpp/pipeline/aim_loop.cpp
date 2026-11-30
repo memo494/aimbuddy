@@ -96,6 +96,7 @@ AimLoop::Stats AimLoop::stats() const {
     stats.helperState = link_->state();
     stats.helperReason = link_->reason();
     stats.fingerDown = fingerDown_.load(std::memory_order_relaxed);
+    stats.firing = fireDown_.load(std::memory_order_relaxed);
     stats.lockedTrack = lockedTrack_.load(std::memory_order_relaxed);
     return stats;
 }
@@ -221,6 +222,12 @@ void AimLoop::sendOutput(const AimOutput& output) {
             controller_.release();
             (void)controller_.step(steadyNowNs(), *tracker_, *profile_, PlayerInput());
         }
+        // The step above lifts the fire finger in the controller, but its output is discarded,
+        // so lift it here too: a fire finger left down would keep firing.
+        if (fireDown_.load(std::memory_order_relaxed)) {
+            link_->fireUp();
+            fireDown_.store(false, std::memory_order_relaxed);
+        }
         return;
     }
     switch (output.action) {
@@ -234,6 +241,27 @@ void AimLoop::sendOutput(const AimOutput& output) {
             link_->aimUp();
             break;
         case AimAction::kNone:
+            break;
+    }
+    switch (output.trigger) {
+        case TriggerAction::kFireDown: {
+            float fireX = output.fireX;
+            float fireY = output.fireY;
+            if (clampDisplayPoint(&fireX, &fireY, display.width, display.height)) {
+                link_->fireDown(fireX, fireY);
+                fireDown_.store(true, std::memory_order_relaxed);
+            } else {
+                LOGW("Rejected invalid fire output; releasing the fire finger");
+                link_->fireUp();
+                fireDown_.store(false, std::memory_order_relaxed);
+            }
+            break;
+        }
+        case TriggerAction::kFireUp:
+            link_->fireUp();
+            fireDown_.store(false, std::memory_order_relaxed);
+            break;
+        case TriggerAction::kNone:
             break;
     }
 }
@@ -305,6 +333,11 @@ void AimLoop::forgetFinger(int64_t nowNs) {
     lookWatch_.reset();
     controller_.release();
     (void)controller_.step(nowNs, *tracker_, *profile_, PlayerInput());   // the lift has nowhere to go; this clears the state
+    // The step above lifts the fire finger in the controller, but its output is discarded, so lift it here too.
+    if (fireDown_.load(std::memory_order_relaxed)) {
+        link_->fireUp();
+        fireDown_.store(false, std::memory_order_relaxed);
+    }
 }
 
 void AimLoop::standDown(int64_t nowNs) {
@@ -318,12 +351,16 @@ void AimLoop::standDown(int64_t nowNs) {
         if (controller_.isTouching()) {
             link_->aimUp();
         }
+        if (fireDown_.load(std::memory_order_relaxed)) {
+            link_->fireUp();
+        }
         link_->release();
     }
     forgetFinger(nowNs);
     wasActive_ = false;
     wasMerging_ = false;
     fingerDown_.store(false, std::memory_order_relaxed);
+    fireDown_.store(false, std::memory_order_relaxed);
     lockedTrack_.store(-1, std::memory_order_relaxed);
 }
 

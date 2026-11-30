@@ -57,32 +57,32 @@ struct ContactSnapshot {
 };
 
 /**
- * Merges the player's fingers and the assist's finger into one touchscreen.
+ * Merges the player's fingers and the assist's finger and the trigger bot's fire finger into one touchscreen.
  *
  * Android's input dispatcher follows one input device at a time per window: when a second device
  * starts a touch while the first has a finger down, the first one's moves are dropped. So the
  * assist cannot simply be a second virtual screen next to the real one. Instead the real
  * touchscreen is taken over, every event it reports is passed on to a single virtual copy of it,
- * and the assist's finger is added to that copy as one extra contact. The game sees one screen with
- * the player's fingers plus one more.
+ * and the assist's finger and the fire finger are added to that copy as two extra contacts. The game sees one screen with
+ * the player's fingers plus two more.
  *
  * This class is only the bookkeeping. It reads events from the real screen (onRealEvent), takes
- * commands for the extra finger (aimDown / aimMove / aimUp) and writes the combined stream to an
+ * commands for the extra fingers (aimDown / aimMove / aimUp, fireDown / fireUp) and writes the combined stream to an
  * EventSink. It does no input or output itself, which is why it can be tested on any machine.
  *
  * The output follows the multi-touch "protocol B" the real screen uses: contacts live in slots,
- * and a slot is selected before its values are written. The extra finger gets the slot after the
+ * and a slot is selected before its values are written. The extra fingers get the two slots after the
  * real ones. Three details are easy to get wrong and are handled here:
- *  - After the extra finger's events, the next slot-specific event from the real screen needs its
+ *  - After an extra finger's events, the next slot-specific event from the real screen needs its
  *    slot selected again, because the real screen skips the selection when the slot is unchanged.
  *  - BTN_TOUCH must be on while any contact is down, whoever's it is. Android treats contacts as
  *    hovering otherwise, so the button is derived here, never copied.
- *  - The extra finger's events must not cut into the middle of a group of events from the real
+ *  - An extra finger's events must not cut into the middle of a group of events from the real
  *    screen, so they wait for its next SYN_REPORT, or for resync() when the group was lost.
  *  - No two contacts on the merged screen may share a tracking id: Android takes them for one pointer
- *    and one of the fingers vanishes. The extra finger takes an id no contact has, and a real finger is
+ *    and one of the fingers vanishes. Each extra finger takes an id no contact has, and a real finger is
  *    passed on with its own id unless that id is taken there (a screen that numbers its fingers 0 to 9
- *    can give a new finger the id the extra finger holds), in which case it gets a free one.
+ *    can give a new finger the id an extra finger holds), in which case it gets a free one.
  *
  * Not thread safe: call everything from one thread.
  */
@@ -90,8 +90,8 @@ class TouchMux {
 public:
     TouchMux(const TouchDeviceInfo& info, EventSink* sink);
 
-    /// Number of slots the merged screen needs to declare: the real ones plus one.
-    int mergedSlotCount() const { return info_.slotCount + 1; }
+    /// Number of slots the merged screen needs to declare: the real ones plus two.
+    int mergedSlotCount() const { return info_.slotCount + 2; }
 
     /// Feeds one event read from the real touchscreen.
     void onRealEvent(uint16_t type, uint16_t code, int32_t value);
@@ -109,10 +109,16 @@ public:
     /// Lifts the extra finger.
     void aimUp();
 
+    /// Puts the fire finger down at a position given in the real screen's units.
+    void fireDown(int32_t x, int32_t y);
+    /// Lifts the fire finger.
+    void fireUp();
+
     /// Lifts every contact on the merged screen and forgets them. Used when taking leave of the screen.
     void releaseAll();
 
     bool isAimDown() const { return contacts_[aimSlot()].active; }
+    bool isFireDown() const { return contacts_[fireSlot()].active; }
     int realContactCount() const;
 
     /// A finger the player has on the screen, as the real touchscreen last reported it.
@@ -139,9 +145,12 @@ private:
         AimKind kind = AimKind::kMove;
         int32_t x = 0;
         int32_t y = 0;
+        bool fire = false;   ///< The fire finger, rather than the assist's finger.
     };
 
     int aimSlot() const { return info_.slotCount; }
+    int fireSlot() const { return info_.slotCount + 1; }
+    bool isExtraSlot(int slot) const { return slot == aimSlot() || slot == fireSlot(); }
 
     // Output helpers.
     void emit(uint16_t type, uint16_t code, int32_t value) { sink_->emit(type, code, value); }
@@ -162,18 +171,18 @@ private:
     void learnContactStyle(uint16_t code, int32_t value);
 
     // Extra finger handling.
-    void submitAim(const AimCommand& command);
-    void flushQueuedAim();
-    void applyAim(const AimCommand& command);
-    void applyAimDown(int32_t x, int32_t y);
-    void applyAimMove(int32_t x, int32_t y);
-    void applyAimUp();
+    void submitCommand(const AimCommand& command);
+    void flushQueuedCommands();
+    void applyCommand(const AimCommand& command);
+    void applyExtraDown(int slot, int32_t x, int32_t y);
+    void applyExtraMove(int slot, int32_t x, int32_t y);
+    void applyExtraUp(int slot);
     int32_t clampToAxis(uint16_t code, int32_t value) const;
 
     TouchDeviceInfo info_;
     EventSink* sink_;
 
-    std::array<Contact, kMaxRealSlots + 1> contacts_{};
+    std::array<Contact, kMaxRealSlots + 2> contacts_{};
     /// What each slot of the real screen holds, axis by axis. The kernel sends a new finger only the values that differ
     /// from the last finger in its slot, which may have touched before the screen was taken over.
     std::array<std::array<int32_t, evdev::kMtAxisCount>, kMaxRealSlots> realValues_{};
@@ -188,9 +197,9 @@ private:
     bool needsResync_ = false;
     int32_t lastPickedId_ = 0;     ///< The last id given out by nextFreeOutputId(); the next search starts after it.
 
-    static constexpr int kMaxQueuedAim = 16;
-    std::array<AimCommand, kMaxQueuedAim> queuedAim_{};
-    int queuedAimCount_ = 0;
+    static constexpr int kMaxQueuedCommands = 16;
+    std::array<AimCommand, kMaxQueuedCommands> queuedCommands_{};
+    int queuedCommandCount_ = 0;
 };
 
 }  // namespace aimbuddy::touch

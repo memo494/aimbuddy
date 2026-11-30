@@ -270,15 +270,17 @@ constexpr float kReadoutPaddingEm = 0.3f;
 /// protecting itself rather than the detector failing.
 void drawPerformanceReadout(ImDrawList* list, const ImVec2& windowSize) {
     const aimbuddy::DetectionPipeline::Stats stats = aimbuddy::pipeline().stats();
+    const bool firing = aimbuddy::aimLoop().stats().firing;   // the trigger bot's fire finger is down
     char text[64];
     const bool gpu = std::strncmp(stats.backend, "GPU", 3) == 0;
     const bool colour = std::strcmp(stats.backend, "Colour") == 0;
     const char* backend = stats.backend[0] == '\0' ? "" : (colour ? "Colour" : (gpu ? "GPU" : "CPU"));
     if (stats.maxRatePerSecond > 0.0f) {
-        std::snprintf(text, sizeof(text), "%.0f/s  %.0f ms  %s  max %.0f/s", stats.detectionsPerSecond,
-                      stats.frameAgeMs, backend, stats.maxRatePerSecond);
+        std::snprintf(text, sizeof(text), "%.0f/s  %.0f ms  %s  max %.0f/s%s", stats.detectionsPerSecond,
+                      stats.frameAgeMs, backend, stats.maxRatePerSecond, firing ? "  FIRING" : "");
     } else {
-        std::snprintf(text, sizeof(text), "%.0f/s  %.0f ms  %s", stats.detectionsPerSecond, stats.frameAgeMs, backend);
+        std::snprintf(text, sizeof(text), "%.0f/s  %.0f ms  %s%s", stats.detectionsPerSecond, stats.frameAgeMs,
+                      backend, firing ? "  FIRING" : "");
     }
     ImFont* font = ImGui::GetFont();
     const float size = ImGui::GetFontSize();
@@ -457,9 +459,9 @@ void drawGameOverlay(const Settings& settings, const ImVec2& origin, int* bodyCo
 
     // The guides (crosshair, detection square, reach circle) are for setting up. While playing they
     // would sit on top of the game and inside the picture the detector reads, so they only show while
-    // the menu or the touch area editor is open.
+    // the menu or the touch area or fire button editor is open.
     const bool showGuides = g_menuVisible.load(std::memory_order_relaxed) || g_zoneEditing.load(std::memory_order_relaxed) ||
-                            g_picking.load(std::memory_order_relaxed);
+                            g_fireEditing.load(std::memory_order_relaxed) || g_picking.load(std::memory_order_relaxed);
     if (showGuides) {
         const float arm = 11.5f;
         const ImU32 crossColor = clearOfTarget(IM_COL32(58, 156, 255, 240), settings);
@@ -803,10 +805,12 @@ bool handlePickTouch(int action, float x, float y, const ImVec2& origin) {
     return true;
 }
 
-/// Closes the tools that draw over the game, which streamer mode does not offer: the touch area editor, and picking a colour.
+/// Closes the tools that draw over the game, which streamer mode does not offer: the touch area editor, the fire button editor, and picking a colour.
 void abandonSetupTools() {
-    if (g_zoneEditing.load(std::memory_order_relaxed) || g_picking.load(std::memory_order_relaxed)) {
+    if (g_zoneEditing.load(std::memory_order_relaxed) || g_fireEditing.load(std::memory_order_relaxed) ||
+        g_picking.load(std::memory_order_relaxed)) {
         g_zoneEditing.store(false, std::memory_order_relaxed);
+        g_fireEditing.store(false, std::memory_order_relaxed);
         g_picking.store(false, std::memory_order_relaxed);
         g_learnStage = LearnStage::kIdle;
         g_grab = Grab::kNone;
@@ -922,6 +926,139 @@ bool handleZoneTouch(int action, float x, float y) {
             moveZoneTo(finger, origin);
         } else if (g_grab == Grab::kResize) {
             resizeZoneTo(finger, origin);
+        }
+        return true;
+    }
+    if (g_grab == Grab::kToolbar) {
+        queueImGuiUp(x, y);
+    }
+    g_grab = Grab::kNone;
+    return true;
+}
+
+// ---------------------------------------------------------------------------------------------
+// The fire button editor
+// ---------------------------------------------------------------------------------------------
+
+// The fire button is where the trigger bot's finger presses. The editor lets the player drag its
+// marker onto the game's fire button, or tap the button to put the marker there at once. While it
+// is open the window takes every touch and the assist is paused, so the player's finger and the
+// assist's never meet.
+
+std::atomic<bool> g_fireEditing{false};   ///< The fire button editor is open. Like the menu, it makes the window take touches.
+
+/// Where the fire button is, in overlay window pixels.
+ImVec2 firePoint(const Settings& settings, const ImVec2& origin) {
+    const ImVec2 extent = displayExtent();
+    return ImVec2(settings.triggerFireX * extent.x - origin.x, settings.triggerFireY * extent.y - origin.y);
+}
+
+/// Puts the fire button back where it starts.
+void resetFirePoint(Settings& settings) {
+    const Settings defaults;
+    settings.triggerFireX = defaults.triggerFireX;
+    settings.triggerFireY = defaults.triggerFireY;
+}
+
+/// Closes the menu and opens the editor in its place.
+void openFireEditor() {
+    g_menuVisible.store(false, std::memory_order_relaxed);
+    g_fireEditing.store(true, std::memory_order_relaxed);
+    g_grab = Grab::kNone;
+    resetTouch();
+}
+
+/// Draws the fire button's marker and the small panel with Done and Reset.
+void drawFireEditor(const Settings& settings, const ImVec2& origin) {
+    ImDrawList* list = ImGui::GetBackgroundDrawList();
+    const ImVec2 windowSize = ImGui::GetIO().DisplaySize;
+    list->AddRectFilled(ImVec2(0.0f, 0.0f), windowSize, IM_COL32(0, 0, 0, 110));   // dim the game so the marker stands out
+
+    const ImVec2 point = firePoint(settings, origin);
+    const ImU32 accent = IM_COL32(255, 120, 120, 255);
+    list->AddCircle(point, dp(22.0f), accent, 48, dp(1.6f));
+    const float arm = dp(12.0f);
+    list->AddLine(ImVec2(point.x - arm, point.y), ImVec2(point.x + arm, point.y), accent, dp(1.0f));
+    list->AddLine(ImVec2(point.x, point.y - arm), ImVec2(point.x, point.y + arm), accent, dp(1.0f));
+
+    ImGui::SetNextWindowPos(ImVec2(windowSize.x * 0.5f, dp(12.0f)), ImGuiCond_Always, ImVec2(0.5f, 0.0f));
+    const ImGuiWindowFlags flags = ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoCollapse |
+                                   ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_AlwaysAutoResize |
+                                   ImGuiWindowFlags_NoTitleBar;
+    if (ImGui::Begin("##FireEditor", nullptr, flags)) {
+        ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + std::min(dp(280.0f), windowSize.x - dp(40.0f)));
+        ImGui::TextUnformatted(T(Key::FireEditorHint));
+        ImGui::PopTextWrapPos();
+        if (ImGui::Button(T(Key::Done), ImVec2(dp(84.0f), 0.0f))) {
+            g_fireEditing.store(false, std::memory_order_relaxed);
+            g_menuVisible.store(true, std::memory_order_relaxed);
+            g_grab = Grab::kNone;
+            resetTouch();
+        }
+        ImGui::SameLine();
+        if (ImGui::Button(T(Key::ResetFirePoint))) {
+            Settings edited = settings;
+            resetFirePoint(edited);
+            aimbuddy::settingsStore().applyEdit(settings, edited);
+        }
+        const ImVec2 position = ImGui::GetWindowPos();
+        const ImVec2 extent = ImGui::GetWindowSize();
+        g_toolbarRect[0] = position.x;
+        g_toolbarRect[1] = position.y;
+        g_toolbarRect[2] = position.x + extent.x;
+        g_toolbarRect[3] = position.y + extent.y;
+    }
+    ImGui::End();
+}
+
+/// Moves the fire button so it keeps the same distance from the finger.
+void moveFirePointTo(const ImVec2& finger, const ImVec2& origin) {
+    const ImVec2 extent = displayExtent();
+    const float fireX = (finger.x + g_grabOffset.x + origin.x) / extent.x;
+    const float fireY = (finger.y + g_grabOffset.y + origin.y) / extent.y;
+    aimbuddy::settingsStore().update([fireX, fireY](Settings& settings) {   // the store keeps the button inside its allowed range
+        settings.triggerFireX = fireX;
+        settings.triggerFireY = fireY;
+    });
+}
+
+/// Handles a touch while the editor is open: the panel's buttons go to ImGui, the rest moves the marker.
+bool handleFireTouch(int action, float x, float y) {
+    const ImVec2 finger(x, y);
+    const ImVec2 origin(static_cast<float>(g_overlayOriginX.load(std::memory_order_relaxed)),
+                        static_cast<float>(g_overlayOriginY.load(std::memory_order_relaxed)));
+    if (action == 0) {   // finger down: take hold of whatever is under it
+        g_grab = Grab::kNone;
+        if (insideRect(g_toolbarRect, x, y)) {
+            g_grab = Grab::kToolbar;
+            queueImGuiDown(x, y);
+            return true;
+        }
+        const ImVec2 point = firePoint(aimbuddy::settingsStore().get(), origin);
+        if (distanceBetween(finger, point) <= zoneHandleGrabRadius() * 2) {
+            g_grab = Grab::kMove;
+            g_grabOffset = ImVec2(point.x - x, point.y - y);
+        } else {
+            // A tap anywhere puts the marker there at once: the fire button is found by tapping it.
+            g_grab = Grab::kMove;
+            g_grabOffset = ImVec2(0.0f, 0.0f);
+            moveFirePointTo(finger, origin);
+        }
+        return true;
+    }
+    if (action == kTouchCancelled) {
+        if (g_grab == Grab::kToolbar) {
+            resetTouch();
+        }
+        g_grab = Grab::kNone;
+        return true;
+    }
+    // The finger keeps what it took hold of until it lifts, wherever it travels.
+    if (action == 2) {
+        if (g_grab == Grab::kToolbar) {
+            queueImGuiMove(x, y);
+        } else if (g_grab == Grab::kMove) {
+            moveFirePointTo(finger, origin);
         }
         return true;
     }
@@ -1123,6 +1260,30 @@ bool drawAimTab(Settings& s) {
         changed |= menu::Slider(T(Key::AnchorX), &s.anchorX, 0.05f, 0.95f, "%.2f");
         changed |= menu::Slider(T(Key::AnchorY), &s.anchorY, 0.05f, 0.95f, "%.2f");
         changed |= menu::Slider(T(Key::AnchorSize), &s.anchorRadius, 50.0f, 500.0f, "%.0f px");
+    }
+    ImGui::EndDisabled();
+    if (overlayHidden(s)) {
+        menu::Footnote(T(Key::NotInStreamerMode));
+    }
+
+    ImGui::SeparatorText(T(Key::TriggerTitle));
+    ImGui::TextWrapped("%s", T(Key::TriggerHint));
+    ImGui::BeginDisabled(!s.assistEnabled);   // the trigger is a child of the assist: it only works while the assist is on
+    changed |= ImGui::Checkbox(T(Key::TriggerEnable), &s.triggerEnabled);
+    const char* modes[] = {T(Key::TriggerModeHold), T(Key::TriggerModeBurst), T(Key::TriggerModeTap)};
+    changed |= menu::Choice(T(Key::TriggerMode), &s.triggerMode, modes, 3);
+    ImGui::EndDisabled();
+    ImGui::BeginDisabled(overlayHidden(s));   // the editor draws over the game
+    if (menu::PillButton(T(Key::MoveFirePoint), buttonSize, menu::PillStyle::kTinted)) {
+        openFireEditor();
+    }
+    if (menu::PillButton(T(Key::ResetFirePoint), buttonSize, menu::PillStyle::kTinted)) {
+        resetFirePoint(s);
+        changed = true;
+    }
+    if (ImGui::CollapsingHeader(T(Key::FineTune))) {
+        changed |= menu::Slider(T(Key::FireX), &s.triggerFireX, 0.05f, 0.95f, "%.2f");
+        changed |= menu::Slider(T(Key::FireY), &s.triggerFireY, 0.05f, 0.95f, "%.2f");
     }
     ImGui::EndDisabled();
     if (overlayHidden(s)) {
@@ -1495,6 +1656,9 @@ Java_com_aimbuddy_OverlayNative_drawFrame(JNIEnv* /* env */, jclass /* clazz */)
         if (g_zoneEditing.load(std::memory_order_relaxed)) {
             drawZoneEditor(settings, origin);
             g_menuWasVisible = false;
+        } else if (g_fireEditing.load(std::memory_order_relaxed)) {
+            drawFireEditor(settings, origin);
+            g_menuWasVisible = false;
         } else if (g_menuVisible.load(std::memory_order_relaxed)) {
             Settings edited = settings;
             if (drawMenu(edited, bodyCount)) {
@@ -1556,6 +1720,9 @@ Java_com_aimbuddy_OverlayNative_touch(JNIEnv* /* env */, jclass /* clazz */, jin
     if (g_zoneEditing.load(std::memory_order_relaxed)) {
         return handleZoneTouch(action, x, y) ? JNI_TRUE : JNI_FALSE;
     }
+    if (g_fireEditing.load(std::memory_order_relaxed)) {
+        return handleFireTouch(action, x, y) ? JNI_TRUE : JNI_FALSE;
+    }
     if (!g_menuVisible.load(std::memory_order_relaxed)) {
         return JNI_FALSE;
     }
@@ -1584,7 +1751,7 @@ Java_com_aimbuddy_OverlayNative_touch(JNIEnv* /* env */, jclass /* clazz */, jin
 extern "C" JNIEXPORT jboolean JNICALL
 Java_com_aimbuddy_OverlayNative_wantsTouches(JNIEnv* /* env */, jclass /* clazz */) {
     const bool wanted = g_menuVisible.load(std::memory_order_relaxed) || g_zoneEditing.load(std::memory_order_relaxed) ||
-                        g_picking.load(std::memory_order_relaxed);
+                        g_fireEditing.load(std::memory_order_relaxed) || g_picking.load(std::memory_order_relaxed);
     return wanted ? JNI_TRUE : JNI_FALSE;
 }
 
@@ -1600,18 +1767,22 @@ Java_com_aimbuddy_OverlayNative_menuBounds(JNIEnv* env, jclass /* clazz */) {
     return result;
 }
 
-/// Opens the menu, or closes everything that takes touches (the menu and the touch area editor).
+/// Opens the menu, or closes everything that takes touches (the menu and the touch area and fire button editors).
 extern "C" JNIEXPORT void JNICALL
 Java_com_aimbuddy_OverlayNative_showMenu(JNIEnv* /* env */, jclass /* clazz */, jboolean visible) {
     g_menuVisible.store(visible == JNI_TRUE, std::memory_order_relaxed);
     if (visible != JNI_TRUE) {
         g_zoneEditing.store(false, std::memory_order_relaxed);
+        g_fireEditing.store(false, std::memory_order_relaxed);
         g_picking.store(false, std::memory_order_relaxed);
     }
 }
 
 /// Whether the touch area editor is open, so the assist can be paused while the player moves the area.
 extern "C" bool IsZoneEditorOpen() { return g_zoneEditing.load(std::memory_order_relaxed); }
+
+/// Whether the fire button editor is open, so the assist can be paused while the player moves the button.
+extern "C" bool IsFireEditorOpen() { return g_fireEditing.load(std::memory_order_relaxed); }
 
 /// How many frames the overlay has drawn, so Kotlin can tell a stuck renderer from a working one.
 extern "C" JNIEXPORT jlong JNICALL
@@ -1635,6 +1806,7 @@ Java_com_aimbuddy_OverlayNative_detach(JNIEnv* /* env */, jclass /* clazz */) {
     g_imguiReady.store(false, std::memory_order_release);
     g_menuVisible.store(false, std::memory_order_relaxed);
     g_zoneEditing.store(false, std::memory_order_relaxed);
+    g_fireEditing.store(false, std::memory_order_relaxed);
     g_picking.store(false, std::memory_order_relaxed);
     g_learnStage = LearnStage::kIdle;
     resetTouch();

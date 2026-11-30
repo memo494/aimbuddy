@@ -46,6 +46,7 @@ namespace std {
  */
 
 extern "C" bool IsZoneEditorOpen();   // renderer/imgui_menu.cpp
+extern "C" bool IsFireEditorOpen();   // renderer/imgui_menu.cpp
 
 namespace {
 
@@ -118,8 +119,8 @@ aimbuddy::AimLoopConfig makeAimLoopConfig() {
     const float displayHeight = geometry.isValid() ? static_cast<float>(geometry.screenHeight) : 0.0f;
 
     aimbuddy::AimLoopConfig config;
-    // While the player moves the touch area on screen, the assist stays out of the way.
-    config.enabled = settings.assistEnabled && !IsZoneEditorOpen();
+    // While the player moves the touch area or the fire button on screen, the assist stays out of the way.
+    config.enabled = settings.assistEnabled && !IsZoneEditorOpen() && !IsFireEditorOpen();
     config.aim.zone = static_cast<aimbuddy::AimZone>(settings.aimZone);
     config.aim.strength = settings.aimStrength;
     config.aim.fovRadiusPx = settings.aimFovRadius;
@@ -131,6 +132,18 @@ aimbuddy::AimLoopConfig makeAimLoopConfig() {
     config.aim.anchorX = touchArea.centerX;
     config.aim.anchorY = touchArea.centerY;
     config.aim.anchorRadiusPx = touchArea.radiusPx;
+    // The trigger bot is a child of the assist: it only fires while the assist is on.
+    config.aim.triggerEnabled = settings.triggerEnabled;
+    config.aim.triggerMode = settings.triggerMode;
+    config.aim.triggerHoldMs = settings.triggerHoldMs;
+    config.aim.triggerReleaseMs = settings.triggerReleaseMs;
+    config.aim.triggerMaxHoldMs = settings.triggerMaxHoldMs;
+    config.aim.triggerCooldownMs = settings.triggerCooldownMs;
+    config.aim.triggerBurstRounds = settings.triggerBurstRounds;
+    config.aim.triggerTapMs = settings.triggerTapMs;
+    config.aim.triggerTapIntervalMs = settings.triggerTapIntervalMs;
+    config.aim.fireX = settings.triggerFireX * displayWidth;
+    config.aim.fireY = settings.triggerFireY * displayHeight;
 
     config.cameraGuess.gainX = settings.sceneGain;
     config.cameraGuess.gainY = settings.sceneGain;
@@ -485,7 +498,11 @@ JNIEXPORT jboolean JNICALL Java_com_aimbuddy_NativeBridge_start(JNIEnv* /* env *
         return JNI_FALSE;
     }
     // The assist starts off on every run. It moves the aim by itself, so the player turns it on in the game.
-    g_settingsStore.update([](Settings& current) { current.assistEnabled = false; });
+    // The trigger bot starts off too: it fires by itself, so the player turns it on in the game as well.
+    g_settingsStore.update([](Settings& current) {
+        current.assistEnabled = false;
+        current.triggerEnabled = false;
+    });
     g_cameraMotion.clear();
     g_pipeline.setColourSink(keepLearnedColour);
     g_pipeline.start();
