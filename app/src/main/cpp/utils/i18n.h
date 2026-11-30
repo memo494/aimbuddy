@@ -156,6 +156,20 @@ enum class Key : int {
     ResetAllSettings,
     ResetAllConfirm,
 
+    // Trigger bot
+    TriggerTitle,
+    TriggerEnable,
+    TriggerHint,
+    TriggerMode,
+    TriggerModeHold,
+    TriggerModeBurst,
+    TriggerModeTap,
+    MoveFirePoint,
+    ResetFirePoint,
+    FireX,
+    FireY,
+    FireEditorHint,
+
     Count,
 };
 
@@ -278,6 +292,23 @@ inline const char* kTranslations[static_cast<int>(Key::Count)][static_cast<int>(
                                 "Совет: начните с настроек по умолчанию и меняйте по одной."},
     /* ResetAllSettings */     {"Reset all settings", "重置所有设置", "Сбросить все настройки"},
     /* ResetAllConfirm */      {"Tap again to reset", "再次点击以重置", "Нажмите ещё раз для сброса"},
+
+    /* TriggerTitle */         {"Trigger bot", "自动开火", "Автострельба"},
+    /* TriggerEnable */        {"Fire automatically", "启用自动开火", "Стрелять автоматически"},
+    /* TriggerHint */          {"Fires by itself once the crosshair has stayed on a target. Off by default, and off again every time the app starts. Auto-fire is the easiest feature for a game to notice.",
+                               "准星在目标上停留片刻后自动开火。默认关闭，每次启动都需重新开启。自动开火最容易被游戏发现。",
+                               "Стреляет само, когда прицел задержался на цели. По умолчанию выключено и выключается при каждом запуске. Автострельбу игре заметить проще всего."},
+    /* TriggerMode */          {"Fire mode", "开火方式", "Режим стрельбы"},
+    /* TriggerModeHold */      {"Hold to fire", "按住开火", "Удерживать огонь"},
+    /* TriggerModeBurst */     {"Bursts", "点射", "Очереди"},
+    /* TriggerModeTap */       {"Single taps", "单发", "Одиночные"},
+    /* MoveFirePoint */        {"Move the fire button on screen", "在屏幕上移动开火按钮", "Переместить кнопку огня на экране"},
+    /* ResetFirePoint */       {"Reset fire button", "重置开火按钮", "Сбросить кнопку огня"},
+    /* FireX */                {"Fire button across", "开火按钮水平位置", "Кнопка огня по горизонтали"},
+    /* FireY */                {"Fire button down", "开火按钮垂直位置", "Кнопка огня по вертикали"},
+    /* FireEditorHint */       {"Drag the marker onto the fire button. While auto-fire is on, a finger will press that spot.",
+                               "把标记拖到开火按钮上。自动开火时，手指会按住这个位置。",
+                               "Перетащите маркер на кнопку огня. При автострельбе палец будет удерживать это место."},
 };
 
 /// The text for a key in the current language; English when that language has none.

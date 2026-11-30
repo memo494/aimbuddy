@@ -56,6 +56,25 @@ The assist starts off every time AimBuddy runs, because it moves the aim by itse
 | Once on target | Keep following | What the assist does when the crosshair is on a target. Keep following stays with it: it follows the target as it moves and brings the crosshair back if it drifts off. One correction lifts the finger after the crosshair has stayed on the target for a moment and leaves the aiming to you; it makes another correction only for the next target, or for the same one after it left the reach and came back. |
 | Switching targets | Balanced | How readily the assist moves to another target that has come closer to the crosshair. Sticky moves only to one less than 55% as far away, after 0.3 s. Balanced: 70% as far, after 0.15 s. Quick: 85% as far, after 0.06 s, which follows the crosshair from one player to the next almost at once. |
 
+## Trigger bot
+
+The trigger bot is a second finger that presses the game's fire button once the aim has stayed on a locked target. It only works while aim assist is on, it is off by default, and it starts off every time AimBuddy runs — switch it on from the Aim tab of the in-game menu once you are in the game. Auto-fire is the easiest feature for a game to notice: a finger that lands the instant the crosshair is on a target is easy to tell from a human's.
+
+| Setting | Default | What it does |
+|---------|---------|--------------|
+| Fire automatically | Off | The trigger bot's own switch, inside the assist's. |
+| Fire mode | Hold | How it fires. Hold keeps the button down while the aim is on the target. Bursts fire a fixed number of taps, then rest. Taps fire one tap at a time. |
+| Hold on target before firing | 50 ms | How long the aim must have stayed on the target, without a break, before the fire finger goes down. |
+| Grace before letting go | 100 ms | How long the fire holds after the aim leaves the target or the target is lost. Muzzle flash blinds the detector while firing, so a short grace keeps the fire from cutting out on every shot. |
+| Longest hold | 2 s | Hold mode only: how long one hold may last before it lifts and rests. |
+| Rest between holds and bursts | 500 ms | Hold and burst modes: how long to wait before the next hold or burst. |
+| Taps in a burst | 3 | Burst mode only: how many taps make one burst. |
+| Finger down per tap | 80 ms | Burst and tap modes: how long the fire finger stays down for one tap. |
+| Time between taps | 300 ms | Burst and tap modes: the time between the starts of two taps. |
+| Fire button across / down | 90% / 70% | Where the fire button is, as a share of the screen's width and height. Set it from the in-game menu: "Move the fire button on screen" lets you drag a marker onto the game's fire button, or tap the button to put the marker there at once. |
+
+The trigger never fires at a target that is not yet confirmed, at a decoy, or while you are steering hard yourself. It lifts the fire finger at once when the assist is switched off, when the finger is lifted, or when the helper leaves. While it is firing, the performance readout (Settings, Overlay, "Performance readout") shows `FIRING` next to the detection rate.
+
 ## Game camera
 
 How far the view turns for each pixel the assist's finger moves, and how long the game takes to react, differ a lot between games and sensitivity settings. AimBuddy measures both while you play.

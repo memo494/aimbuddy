@@ -120,6 +120,7 @@ fun SettingsScreen(
         item { OverlayGroup(settings, actions) }
         item { DetectionGroup(settings, actions) }
         item { AimGroup(settings, actions) }
+        item { TriggerGroup(settings, actions) }
         item { CameraGroup(settings, actions) }
         item { TouchGroup(settings, actions) }
         item { AppGroup(settings, appearance, actions) }
@@ -394,6 +395,130 @@ private fun AimGroup(settings: SettingsView, actions: SettingsActions) {
                 valueText = "${recoil.roundToInt()} px/s",
                 onValueChange = { actions.set("recoilControl", it.roundToInt().toString()) },
             )
+        }
+    }
+}
+
+/**
+ * The trigger bot: a second finger that presses the game's fire button once the aim has stayed on a
+ * locked target. It is a child of the assist, so it only works while the assist is on, and it starts
+ * off on every run. The ready-made modes leave it alone.
+ */
+@Composable
+private fun TriggerGroup(settings: SettingsView, actions: SettingsActions) {
+    Group(title = stringResource(R.string.settings_trigger), footer = stringResource(R.string.s_trigger_footer)) {
+        toggleRow("triggerEnabled", R.string.s_trigger_enable, false, settings, actions,
+            subtitle = R.string.s_trigger_hint)
+        if (settings.bool("triggerEnabled", false)) {
+            val mode = settings.int("triggerMode", 0).coerceIn(0, 2)
+            row {
+                SegmentedRow(
+                    title = stringResource(R.string.s_trigger_mode),
+                    options = listOf(stringResource(R.string.s_trigger_hold), stringResource(R.string.s_trigger_burst),
+                        stringResource(R.string.s_trigger_tap)),
+                    selected = mode,
+                    onSelect = { actions.set("triggerMode", it.toString()) },
+                )
+            }
+            row {
+                val hold = settings.float("triggerHoldMs", 50f)
+                SliderRow(
+                    title = stringResource(R.string.s_trigger_hold_ms),
+                    value = hold,
+                    range = 0f..500f,
+                    valueText = "${hold.roundToInt()} ms",
+                    onValueChange = { actions.set("triggerHoldMs", it.roundToInt().toString()) },
+                )
+            }
+            row {
+                val release = settings.float("triggerReleaseMs", 100f)
+                SliderRow(
+                    title = stringResource(R.string.s_trigger_release_ms),
+                    value = release,
+                    range = 0f..500f,
+                    valueText = "${release.roundToInt()} ms",
+                    onValueChange = { actions.set("triggerReleaseMs", it.roundToInt().toString()) },
+                )
+            }
+            if (mode == 0) {
+                row {
+                    val maxHold = settings.float("triggerMaxHoldMs", 2000f)
+                    SliderRow(
+                        title = stringResource(R.string.s_trigger_max_hold),
+                        value = maxHold,
+                        range = 200f..5000f,
+                        valueText = String.format(java.util.Locale.US, "%.1f s", maxHold / 1000f),
+                        onValueChange = { actions.set("triggerMaxHoldMs", it.roundToInt().toString()) },
+                    )
+                }
+            }
+            if (mode == 0 || mode == 1) {
+                row {
+                    val cooldown = settings.float("triggerCooldownMs", 500f)
+                    SliderRow(
+                        title = stringResource(R.string.s_trigger_cooldown),
+                        value = cooldown,
+                        range = 0f..2000f,
+                        valueText = "${cooldown.roundToInt()} ms",
+                        onValueChange = { actions.set("triggerCooldownMs", it.roundToInt().toString()) },
+                    )
+                }
+            }
+            if (mode == 1) {
+                row {
+                    val rounds = settings.int("triggerBurstRounds", 3)
+                    SliderRow(
+                        title = stringResource(R.string.s_trigger_burst_rounds),
+                        value = rounds.toFloat(),
+                        range = 1f..10f,
+                        steps = 8,
+                        valueText = rounds.toString(),
+                        onValueChange = { actions.set("triggerBurstRounds", it.roundToInt().toString()) },
+                    )
+                }
+            }
+            if (mode == 1 || mode == 2) {
+                row {
+                    val tap = settings.float("triggerTapMs", 80f)
+                    SliderRow(
+                        title = stringResource(R.string.s_trigger_tap_ms),
+                        value = tap,
+                        range = 40f..300f,
+                        valueText = "${tap.roundToInt()} ms",
+                        onValueChange = { actions.set("triggerTapMs", it.roundToInt().toString()) },
+                    )
+                }
+                row {
+                    val interval = settings.float("triggerTapIntervalMs", 300f)
+                    SliderRow(
+                        title = stringResource(R.string.s_trigger_tap_interval),
+                        value = interval,
+                        range = 100f..2000f,
+                        valueText = "${interval.roundToInt()} ms",
+                        onValueChange = { actions.set("triggerTapIntervalMs", it.roundToInt().toString()) },
+                    )
+                }
+            }
+            row {
+                val fireX = settings.float("triggerFireX", 0.90f)
+                SliderRow(
+                    title = stringResource(R.string.s_trigger_fire_x),
+                    value = fireX,
+                    range = 0.05f..0.95f,
+                    valueText = "${(fireX * 100).roundToInt()}%",
+                    onValueChange = { actions.set("triggerFireX", it.toString()) },
+                )
+            }
+            row {
+                val fireY = settings.float("triggerFireY", 0.70f)
+                SliderRow(
+                    title = stringResource(R.string.s_trigger_fire_y),
+                    value = fireY,
+                    range = 0.05f..0.95f,
+                    valueText = "${(fireY * 100).roundToInt()}%",
+                    onValueChange = { actions.set("triggerFireY", it.toString()) },
+                )
+            }
         }
     }
 }

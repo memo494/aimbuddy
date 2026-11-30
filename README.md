@@ -30,7 +30,7 @@ Everything runs on the phone. The app's only network use is the model store and 
 | Runs on | Android 11 or newer, arm64 |
 | Sees with | An NCNN model on the CPU or through Vulkan, a TFLite model through LiteRT/XNNPACK, or an experimental colour matcher that needs no model |
 | Aims with | A feedback controller that measures the game's camera while it aims |
-| Touches with | One extra finger added to the real touchscreen by a helper that Shizuku or root starts |
+| Touches with | Two extra fingers added to the real touchscreen by a helper that Shizuku or root starts: one steers the aim, and the trigger bot's presses the fire button |
 | Draws with | Dear ImGui in a `TextureView`: corner marks, an aim point, two fields of view, readouts |
 | Built from | Kotlin and Jetpack Compose for the app, C++17 for detection, tracking and control |
 

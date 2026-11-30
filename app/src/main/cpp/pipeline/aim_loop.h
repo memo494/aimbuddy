@@ -53,6 +53,7 @@ public:
         touch::protocol::State helperState = touch::protocol::State::kStopped;
         touch::protocol::Reason helperReason = touch::protocol::Reason::kNone;
         bool fingerDown = false;
+        bool firing = false;   ///< The trigger bot's fire finger is down.
         int lockedTrack = -1;
     };
 
@@ -147,6 +148,7 @@ private:
 
     std::atomic<int64_t> displayChangedNs_{0};   ///< When the display last changed shape (steady clock).
     std::atomic<bool> fingerDown_{false};
+    std::atomic<bool> fireDown_{false};   ///< The fire finger is down on the helper's side.
     std::atomic<int> lockedTrack_{-1};
 
 #ifdef AIMBUDDY_DEBUG_HOOKS

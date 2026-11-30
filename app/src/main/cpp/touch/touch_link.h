@@ -13,8 +13,8 @@ namespace aimbuddy::touch {
 /**
  * The app's end of the connection to the touch helper.
  *
- * It sends the helper what to do with the extra finger and keeps track of what the helper says
- * about itself. Sending never blocks: if the helper cannot take a message, the message is dropped,
+ * It sends the helper what to do with the extra fingers (the assist's and the trigger bot's fire
+ * finger) and keeps track of what the helper says about itself. Sending never blocks: if the helper cannot take a message, the message is dropped,
  * because every message is either replaced by the next one (positions, heartbeats) or repeated by
  * the caller (engage).
  *
@@ -50,6 +50,8 @@ public:
     void aimDown(float x, float y);
     void aimMove(float x, float y);
     void aimUp();
+    void fireDown(float x, float y);
+    void fireUp();
     void ping();
 
     /// Reads what the helper has said, without waiting.

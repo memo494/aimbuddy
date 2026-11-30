@@ -92,6 +92,7 @@ private:
     bool handleRequest(const protocol::RequestPacket& packet);
     bool handleLogin(const protocol::RequestPacket& packet);
     void handleAim(const protocol::RequestPacket& packet);
+    void handleFire(const protocol::RequestPacket& packet);
     void send(const protocol::ReportPacket& packet);
     void sendStatus(protocol::State state, protocol::Reason reason = protocol::Reason::kNone);
 
@@ -135,7 +136,7 @@ private:
     RealTouchscreen screen_;
     VirtualTouchscreen virtual_;
     std::unique_ptr<TouchMux> observer_;   ///< Follows the real screen's fingers while it is not taken over.
-    std::unique_ptr<TouchMux> mux_;        ///< Merges the screen and the extra finger while it is.
+    std::unique_ptr<TouchMux> mux_;        ///< Merges the screen and the two extra fingers while it is.
 
     PlayerFingers player_;                 ///< How fast the player's own fingers move, for the app to hear of.
     bool playerWasDown_ = false;           ///< A finger was down at the last report, so one more is owed when the last lifts.

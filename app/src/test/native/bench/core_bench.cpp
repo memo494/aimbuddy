@@ -4,7 +4,8 @@
 //  - how the aim controller copes with a camera it was not told about, in the simulated game the tests use;
 //  - how closely the aim follows targets that strafe, run and stop, on phones that detect 60, 30 and 15 times a second;
 //  - how the aim copes with targets that go behind cover, show only in part, or are seen in some frames only.
-// Build and run: sh app/src/test/native/bench/run.sh [runs], or with "camera", "follow" or "cover" for one simulation only.
+//  - how quickly the trigger bot fires once the aim is on a target, and how cleanly it lets go when the target is lost.
+// Build and run: sh app/src/test/native/bench/run.sh [runs], or with "camera", "follow", "cover" or "trigger" for one simulation only.
 // The timings are for this machine's processor, not a phone's, and the simulation is not a real game.
 #include <algorithm>
 #include <chrono>
@@ -650,10 +651,132 @@ void benchCover() {
     }
 }
 
+/// How the trigger bot did on a target: how long after the aim first stayed on it the fire finger
+/// went down, how much of the firing happened while the aim was not on any target, and how long
+/// after the aim last left a target the fire finger lifted.
+struct TriggerScore {
+    double timeToFireMs = -1.0;
+    double falseFireShare = 0.0;
+    double releaseMs = -1.0;
+};
+
+/// Runs one trigger case with each seed and averages what the fire finger did.
+TriggerScore runTriggerCase(const simulation::SimulatedGame::Truth& truth, const simulation::SimulatedGame::Path& path) {
+    TriggerScore total;
+    double fireDelaySum = 0.0;
+    int fireDelays = 0;
+    double falseFire = 0.0;
+    double releaseSum = 0.0;
+    int releases = 0;
+    for (const uint32_t seed : kSeeds) {
+        simulation::AimSettings settings = simulation::baseSettings();
+        settings.triggerEnabled = true;
+        settings.triggerMode = 0;   // hold: the decision to fire is the same in every mode
+        settings.triggerHoldMs = 50.0f;
+        settings.triggerReleaseMs = 100.0f;
+        settings.triggerMaxHoldMs = 2000.0f;
+        settings.triggerCooldownMs = 500.0f;
+        simulation::SimulatedGame game(truth, settings, path, seed);
+        bool wasOnTarget = false;
+        bool wasFiring = false;
+        float episodeStartS = -1.0f;   // when the aim last came onto a target from off it
+        float lastOnTargetS = -1.0f;
+        double caseFalseFire = 0.0;
+        int caseFiring = 0;
+        game.run(kFollowRunS, [&](float t, float errorX, float errorY) {
+            const AimTelemetry& telemetry = game.controller().telemetry();
+            const bool onTarget = telemetry.targetId >= 0 &&
+                                  std::hypot(telemetry.errorX, telemetry.errorY) <= telemetry.deadzone;
+            const bool firing = telemetry.firing;
+            if (onTarget) {
+                lastOnTargetS = t;
+                if (!wasOnTarget && !firing) {
+                    episodeStartS = t;   // the aim came onto a target from off it
+                }
+            } else {
+                episodeStartS = -1.0f;   // the hold restarts when the aim leaves, as in the controller
+            }
+            if (firing) {
+                ++caseFiring;
+                // Firing while the aim is not on a target, past the release grace: firing at nothing.
+                if (!onTarget && lastOnTargetS >= 0.0f && t - lastOnTargetS > 0.15f) {
+                    ++caseFalseFire;
+                }
+            }
+            if (firing && !wasFiring && episodeStartS >= 0.0f && t - episodeStartS <= 0.15f) {
+                // Only a fire the hold itself let through counts: a re-fire after the longest hold
+                // waits out the cooldown as well, and that is not the hold being measured.
+                fireDelaySum += (t - episodeStartS) * 1000.0;
+                ++fireDelays;
+                episodeStartS = -1.0f;
+            }
+            // The fire lifted after the aim left the target: how long after the aim was last on it.
+            // A lift while the aim only just left it is the hold running its course, not the target
+            // being lost, so only lifts after a real gap count.
+            if (!firing && wasFiring && !onTarget && lastOnTargetS >= 0.0f && t - lastOnTargetS >= 0.05f) {
+                releaseSum += (t - lastOnTargetS) * 1000.0;
+                ++releases;
+            }
+            if (!firing && wasFiring) {
+                episodeStartS = -1.0f;   // the fire ended: a new episode must start fresh
+            }
+            wasOnTarget = onTarget;
+            wasFiring = firing;
+            (void)errorX;
+            (void)errorY;
+        });
+        falseFire += caseFiring > 0 ? caseFalseFire / caseFiring : 0.0;
+    }
+    const double seeds = static_cast<double>(std::size(kSeeds));
+    total.timeToFireMs = fireDelays > 0 ? fireDelaySum / fireDelays : -1.0;
+    total.falseFireShare = seeds > 0 ? falseFire / seeds : 0.0;
+    total.releaseMs = releases > 0 ? releaseSum / releases : -1.0;
+    return total;
+}
+
+/// The trigger bot on targets it must fire at, and on one that goes out of sight.
+void benchTrigger() {
+    struct Phone {
+        const char* name;
+        simulation::SimulatedGame::Truth truth;
+    };
+    const Phone phones[] = {
+        {"60/s, 20 ms", phoneDetecting(16, 20, 2.0f)},
+        {"30/s, 40 ms", phoneDetecting(33, 40, 2.5f)},
+        {"15/s, 70 ms", phoneDetecting(66, 70, 3.0f)},
+    };
+    struct Case {
+        const char* name;
+        simulation::SimulatedGame::Path path;
+        std::function<bool(float)> visible;
+    };
+    const auto always = [](float) { return true; };
+    const Case cases[] = {
+        {"still, 160 px off", simulation::stationary(150.0f, -50.0f), always},
+        {"strafe 400 px/s, turns every 0.5 s", strafingLegs(400.0f, 0.5f), always},
+        {"run 300 px/s, hidden 0.6 s every 1.6 s", running(300.0f), hiddenEvery(1.6f, 0.6f, 1.0f)},
+    };
+    std::printf("\n| target | detections | time to fire | firing at nothing | fire lifts after losing the target |\n");
+    std::printf("| --- | --- | ---: | ---: | ---: |\n");
+    for (const Case& c : cases) {
+        for (const Phone& phone : phones) {
+            simulation::SimulatedGame::Truth truth = phone.truth;
+            truth.visibleAt = c.visible;
+            const TriggerScore score = runTriggerCase(truth, c.path);
+            char fire[24];
+            char release[24];
+            std::snprintf(fire, sizeof(fire), score.timeToFireMs >= 0.0 ? "%.0f ms" : "-", score.timeToFireMs);
+            std::snprintf(release, sizeof(release), score.releaseMs >= 0.0 ? "%.0f ms" : "-", score.releaseMs);
+            std::printf("| %-42s | %-11s | %10s | %10.1f%% | %13s |\n", c.name, phone.name, fire,
+                        100.0 * score.falseFireShare, release);
+        }
+    }
+}
+
 }  // namespace
 
 /// Runs the step timings, then the simulated cameras, the moving targets and the targets behind cover. With "camera",
-/// "follow" or "cover" only that simulation runs.
+/// "follow", "cover" or "trigger" only that simulation runs.
 int main(int argc, char** argv) {
     if (argc > 1 && std::string(argv[1]) == "camera") {
         benchUnknownCamera();
@@ -665,6 +788,10 @@ int main(int argc, char** argv) {
     }
     if (argc > 1 && std::string(argv[1]) == "cover") {
         benchCover();
+        return 0;
+    }
+    if (argc > 1 && std::string(argv[1]) == "trigger") {
+        benchTrigger();
         return 0;
     }
     const int runs = argc > 1 ? std::atoi(argv[1]) : 200;
@@ -679,5 +806,6 @@ int main(int argc, char** argv) {
     benchUnknownCamera();
     benchMovingTargets();
     benchCover();
+    benchTrigger();
     return 0;
 }
