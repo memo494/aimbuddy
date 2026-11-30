@@ -177,12 +177,15 @@ struct ManeuveringFilter {
      * A measurement further off than even a sharp turn explains (several standard deviations of the agile filter's
      * expectation) is more likely a box that belongs to something else than a target that jumped: it is trusted
      * less the further off it is, so one wrong box cannot fling the estimate and its speed across the screen.
+     * A measurement the tracker has already vouched for (`trusted`, from the buffered pass) is taken at face
+     * value instead: the buffered pass only matches a box it has reason to believe is this target, and a target
+     * that turned around is exactly that far off what the filter expected.
      */
-    void update(float measuredPosition, float measurementVariance) {
+    void update(float measuredPosition, float measurementVariance, bool trusted = false) {
         const float agileSpread = agile.pPosition + measurementVariance;
         const float surprise = (measuredPosition - agile.position) * (measuredPosition - agile.position) /
                                (kOutlierSigmas * kOutlierSigmas * std::max(agileSpread, 1e-6f));
-        if (surprise > 1.0f) {
+        if (!trusted && surprise > 1.0f) {
             measurementVariance *= surprise;
         }
         const float steadyFit = logLikelihood(steady, measuredPosition, measurementVariance);
