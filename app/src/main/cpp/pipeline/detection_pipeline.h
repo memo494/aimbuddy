@@ -19,6 +19,7 @@
 #include "../core/global_motion.h"
 #include "../core/model_profile.h"
 #include "../core/tracker.h"
+#include "../detector/litert_gpu_detector.h"
 #include "../detector/tflite_detector.h"
 #include "../detector/yolo_detector.h"
 
@@ -156,6 +157,14 @@ public:
 private:
     void run();
     void applyConfidenceIfChanged(float& applied);
+    /// Times the LiteRT CompiledModel detector against the TFLite CPU
+    /// detector on a probe picture and picks the winner by the same rule as
+    /// the NCNN backend choice: only if clearly faster and giving the same
+    /// answer. Runs on the pipeline thread, like YoloDetector::chooseBackend.
+    void chooseTfliteBackend();
+    /// The TFLite detector in use: the LiteRT GPU one when the gate picked
+    /// it, else the CPU one.
+    Detector* activeTfliteDetector();
     bool detectByColour(const RoiFrame& frame, DetectionBatch& batch);
     void learnColourFrom(const RoiFrame& frame);
     void measureCameraMotion(const RoiFrame& frame);
@@ -169,6 +178,15 @@ private:
     FrameThinner thinner_;
     YoloDetector detector_;
     std::unique_ptr<TFLiteDetector> tfliteDetector_;
+    /// LiteRT CompiledModel detector for the same .tflite file, built lazily
+    /// on the pipeline thread (compiling GPU kernels takes seconds, so it
+    /// does not happen at load time, like the NCNN Vulkan net). Only used
+    /// when chooseTfliteBackend() measures it faster with a matching answer.
+    std::unique_ptr<LiteRtGpuDetector> litertGpuDetector_;
+    bool useLitertGpu_ = false;
+    bool litertGpuAttempted_ = false;
+    std::string tfliteModelPath_;
+    ModelProfile tfliteProfile_;
     ModelProfile profile_;                ///< What the detections mean; the model's, or one body class for a colour. Fixed while running.
     ColourBlobFinder colourFinder_;       ///< Pipeline thread only.
     std::atomic<bool> colourMode_{false};
