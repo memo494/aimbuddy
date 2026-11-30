@@ -32,6 +32,12 @@ public:
     const char* backendName() const override { return "TFLite CPU (XNNPACK)"; }
     const std::string& error() const { return error_; }
 
+    /// Raw float output of the last run, for the pipeline's parity gate
+    /// (same role as the raw tensor YoloDetector compares for Vulkan).
+    const std::vector<float>& rawOutput() const { return output_; }
+    int outputRows() const { return outputRows_; }
+    int outputCols() const { return outputCols_; }
+
 private:
     struct Output {
         const TfLiteTensor* tensor = nullptr;

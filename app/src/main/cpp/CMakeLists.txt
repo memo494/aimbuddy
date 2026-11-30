@@ -176,6 +176,7 @@ set(ESP_SOURCES
     core/look_watch.cpp
     core/output_agreement.cpp
     core/response_estimator.cpp
+    detector/litert_gpu_detector.cpp
     detector/tflite_detector.cpp
     detector/yolo_detector.cpp
     pipeline/aim_loop.cpp

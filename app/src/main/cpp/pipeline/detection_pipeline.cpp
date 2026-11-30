@@ -4,7 +4,9 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <vector>
 
+#include "../core/output_agreement.h"
 #include "../utils/logger.h"
 
 namespace aimbuddy {
@@ -53,6 +55,14 @@ constexpr size_t kSyntheticBacklog = 16;
 constexpr size_t kMotionTraceReserve = 8000;
 #endif
 
+/// Runs thrown away before timing, so caches and GPU pipelines are warm.
+constexpr int kBackendWarmupRuns = 3;
+/// Timed runs per detector when choosing between the CPU and LiteRT backends.
+constexpr int kBackendTimedRuns = 12;
+/// The LiteRT backend must be faster than the CPU by this share, the same
+/// rule as the NCNN Vulkan choice (YoloDetector::kGpuMustBeFasterBy).
+constexpr float kLiteRtMustBeFasterBy = 0.80f;
+
 int64_t steadyNowNs() {
     return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch())
         .count();
@@ -78,6 +88,11 @@ bool DetectionPipeline::loadModel(const std::string& paramPath, const std::strin
         return false;
     }
     tfliteDetector_.reset();
+    litertGpuDetector_.reset();
+    useLitertGpu_ = false;
+    litertGpuAttempted_ = false;
+    tfliteModelPath_.clear();
+    tfliteProfile_ = ModelProfile();
     profile_ = detector_.profile();
     if (!detectsByColour()) {
         capture_.setModelSize(detector_.inputSize());
@@ -95,12 +110,111 @@ bool DetectionPipeline::loadTFLiteModel(const std::string& modelPath, const Mode
         return false;
     }
     detector_.unload();
+    litertGpuDetector_.reset();
+    useLitertGpu_ = false;
+    litertGpuAttempted_ = false;
+    tfliteModelPath_ = modelPath;
+    tfliteProfile_ = profile;
     tfliteDetector_ = std::move(candidate);
     profile_ = tfliteDetector_->profile();
     if (!detectsByColour()) {
         capture_.setModelSize(tfliteDetector_->inputSize());
     }
     return true;
+}
+
+Detector* DetectionPipeline::activeTfliteDetector() {
+    if (useLitertGpu_ && litertGpuDetector_ && litertGpuDetector_->isLoaded()) {
+        return litertGpuDetector_.get();
+    }
+    return tfliteDetector_.get();
+}
+
+void DetectionPipeline::chooseTfliteBackend() {
+    useLitertGpu_ = false;
+    if (!litertGpuAttempted_) {
+        litertGpuAttempted_ = true;
+        auto candidate = std::make_unique<LiteRtGpuDetector>();
+        if (candidate->load(tfliteModelPath_.c_str(), tfliteProfile_)) {
+            litertGpuDetector_ = std::move(candidate);
+            // Same confidence floor as the CPU detector, so the timed runs
+            // decode the same way on both.
+            float applied = -1.0f;
+            applyConfidenceIfChanged(applied);
+            LOGI("LiteRT detector loaded (%s); timing it against TFLite CPU",
+                 litertGpuDetector_->backendName());
+        } else {
+            LOGI("LiteRT detector unavailable (%s); TFLite CPU stays", candidate->error().c_str());
+        }
+    }
+    if (!litertGpuDetector_ || !litertGpuDetector_->isLoaded() || !tfliteDetector_ ||
+        !tfliteDetector_->isLoaded()) {
+        return;
+    }
+    if (litertGpuDetector_->inputSize() != tfliteDetector_->inputSize() ||
+        litertGpuDetector_->outputRows() != tfliteDetector_->outputRows() ||
+        litertGpuDetector_->outputCols() != tfliteDetector_->outputCols()) {
+        LOGI("LiteRT output shape differs from TFLite CPU; TFLite CPU stays");
+        return;
+    }
+    const int side = tfliteDetector_->inputSize();
+    RoiFrame probe;
+    probe.rgba.resize(static_cast<size_t>(side) * side * 4);
+    for (int y = 0; y < side; ++y) {
+        for (int x = 0; x < side; ++x) {
+            for (int channel = 0; channel < 3; ++channel) {
+                probe.rgba[(static_cast<size_t>(y) * side + x) * 4 + channel] =
+                    static_cast<uint8_t>(agreementPictureValue(x, y, channel) * 255.0f);
+            }
+            probe.rgba[(static_cast<size_t>(y) * side + x) * 4 + 3] = 255;
+        }
+    }
+    probe.roi = {0, 0, side};
+    probe.geometry = {side, side, side, side};
+    probe.captureTimeNs = steadyNowNs();
+
+    const auto medianMs = [this, &probe](Detector* detector) {
+        DetectionBatch batch;
+        for (int i = 0; i < kBackendWarmupRuns; ++i) {
+            if (!running_.load(std::memory_order_acquire) || !detector->detect(probe, batch)) {
+                return -1.0f;
+            }
+        }
+        std::vector<float> times;
+        for (int i = 0; i < kBackendTimedRuns; ++i) {
+            if (!running_.load(std::memory_order_acquire) || !detector->detect(probe, batch)) {
+                return -1.0f;
+            }
+            times.push_back(batch.inferenceMs);
+        }
+        std::sort(times.begin(), times.end());
+        return times[times.size() / 2];
+    };
+    const float cpuMs = medianMs(tfliteDetector_.get());
+    if (!running_.load(std::memory_order_acquire)) return;
+    const float litertMs = medianMs(litertGpuDetector_.get());
+    if (!running_.load(std::memory_order_acquire)) return;
+    if (cpuMs <= 0.0f || litertMs <= 0.0f) {
+        LOGI("LiteRT timing failed; TFLite CPU stays");
+        return;
+    }
+    // Parity on the same probe picture, raw outputs, like the NCNN GPU
+    // check: fast and wrong is no use.
+    DetectionBatch cpuBatch;
+    DetectionBatch litertBatch;
+    bool agree = false;
+    float error = 0.0f;
+    if (tfliteDetector_->detect(probe, cpuBatch) && litertGpuDetector_->detect(probe, litertBatch)) {
+        const std::vector<float>& cpuOut = tfliteDetector_->rawOutput();
+        const std::vector<float>& litertOut = litertGpuDetector_->rawOutput();
+        agree = outputsAgree(cpuOut.data(), litertOut.data(),
+                             static_cast<int>(cpuOut.size()), &error);
+    }
+    const bool useLitert = litertMs < cpuMs * kLiteRtMustBeFasterBy && agree;
+    LOGI("LiteRT backend: %s (TFLite CPU %.1f ms, %s %.1f ms, output %s, largest difference %.1f%% of the range)",
+         useLitert ? "LiteRT" : "TFLite CPU", cpuMs, litertGpuDetector_->backendName(), litertMs,
+         agree ? "matches" : "does not match", 100.0f * error);
+    useLitertGpu_ = useLitert;
 }
 
 void DetectionPipeline::setColourDetection(bool on) {
@@ -171,6 +285,9 @@ void DetectionPipeline::applyConfidenceIfChanged(float& applied) {
     detector_.setMinScore(config.lockedLowScore);
     if (tfliteDetector_) {
         tfliteDetector_->setMinScore(config.lockedLowScore);
+    }
+    if (litertGpuDetector_) {
+        litertGpuDetector_->setMinScore(config.lockedLowScore);
     }
     applied = requested;
 }
@@ -522,7 +639,8 @@ void DetectionPipeline::run() {
     if (detectsByColour()) {
         backend_.store("Colour", std::memory_order_relaxed);
     } else if (tfliteDetector_ && tfliteDetector_->isLoaded()) {
-        backend_.store(tfliteDetector_->backendName(), std::memory_order_relaxed);
+        chooseTfliteBackend();
+        backend_.store(activeTfliteDetector()->backendName(), std::memory_order_relaxed);
     } else {
         detector_.chooseBackend([this] { return !running_.load(std::memory_order_acquire); });
         backend_.store(detector_.backendName(), std::memory_order_relaxed);
@@ -560,12 +678,12 @@ void DetectionPipeline::run() {
                                   ? detectSynthetic(*frame, batch)
                                   : (byColour ? detectByColour(*frame, batch)
                                               : (tfliteDetector_ && tfliteDetector_->isLoaded()
-                                                     ? tfliteDetector_->detect(*frame, batch)
+                                                     ? activeTfliteDetector()->detect(*frame, batch)
                                                      : detector_.detect(*frame, batch)));
 #else
         const bool detected = byColour ? detectByColour(*frame, batch)
                                        : (tfliteDetector_ && tfliteDetector_->isLoaded()
-                                              ? tfliteDetector_->detect(*frame, batch)
+                                              ? activeTfliteDetector()->detect(*frame, batch)
                                               : detector_.detect(*frame, batch));
 #endif
         capture_.mailbox().endRead();  // the pixels are consumed; let the capture thread reuse the slot
