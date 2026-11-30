@@ -7,6 +7,7 @@ Dates are in ISO-8601 (YYYY-MM-DD).
 ## [Unreleased]
 
 ### Added
+- The session log has a `Camera:` line every five seconds beside the `Pipeline:` line: the sensitivity the aim planned with (how far the scene slides per pixel the assist finger moves, sideways and up and down), its lowest and highest values over those five seconds, the delay and the confidence. A look through a scope is often shorter than the interval, so the range is what shows whether the aim was planning with the right sensitivity while scoped. No behaviour changed; the log keeps 20 minutes as before.
 - Tests run on every change now: the debug-APK workflow runs the Kotlin unit tests, the native C++ tests and the training Python tests on every push and every pull request, and the release workflow runs the Kotlin and native tests before building, so a release cannot be built from failing code.
 - The performance readout says when the phone is hot and at what rate detection is capped (for example `max 15/s`), and the Info tab of the in-game menu says whether the phone is cool, warm or hot, and how many locks were lost this run and how many came back.
 - Settings, About can export the session log: the session's `Pipeline:` lines, with the processor, the thermal limit and the lock counts, written to a file and offered to share.

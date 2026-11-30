@@ -18,6 +18,7 @@
 #include "../core/frame_thinner.h"
 #include "../core/global_motion.h"
 #include "../core/model_profile.h"
+#include "../core/response_window.h"
 #include "../core/tracker.h"
 #include "../detector/litert_gpu_detector.h"
 #include "../detector/tflite_detector.h"
@@ -263,9 +264,14 @@ private:
 
     /// The session log: the last few minutes of Pipeline lines, newest last. Written on the
     /// pipeline thread, read from the UI thread when the player exports it.
-    static constexpr size_t kSessionLogLines = 240;   ///< 20 minutes at one line every 5 s.
+    static constexpr size_t kSessionLogLines = 480;   ///< 20 minutes at two lines (Pipeline, Camera) every 5 s.
     mutable std::mutex sessionLogMutex_;
     std::deque<std::string> sessionLog_;
+    /// The camera response the aim used since the last log line, for the session log's Camera line.
+    /// Pipeline thread only.
+    ResponseWindow responseWindow_;
+    /// Adds one line to the session log, dropping the oldest when it is full.
+    void keepSessionLine(const char* line);
 };
 
 }  // namespace aimbuddy

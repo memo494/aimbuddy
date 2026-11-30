@@ -587,6 +587,9 @@ void DetectionPipeline::recordStats(const DetectionBatch& batch, int64_t finishe
         }
     }
     lastBatchNs_.store(finishedNs, std::memory_order_relaxed);
+    if (cameraMotion_ != nullptr) {
+        responseWindow_.add(cameraMotion_->response(), cameraMotion_->confidence());
+    }
 
     if (finishedNs - lastLogNs_ >= kStatsLogIntervalNs) {
         const Stats snapshot = stats();
@@ -598,14 +601,16 @@ void DetectionPipeline::recordStats(const DetectionBatch& batch, int64_t finishe
                       snapshot.detectionsPerSecond, snapshot.inferenceMs, snapshot.frameAgeMs,
                       snapshot.copyMs, snapshot.waitMs,
                       static_cast<unsigned long long>(snapshot.replacedFrames), snapshot.backend);
-        {
-            std::lock_guard<std::mutex> lock(sessionLogMutex_);
-            if (sessionLog_.size() >= kSessionLogLines) {
-                sessionLog_.pop_front();
-            }
-            sessionLog_.push_back(line);
-        }
+        keepSessionLine(line);
         LOGI("%s", line);
+        // The sensitivity the aim planned with over the same five seconds, as a range: a look
+        // through a scope is often shorter than the interval and would be missed by one reading.
+        char cameraLine[160];
+        if (responseWindow_.format(cameraLine, sizeof(cameraLine))) {
+            keepSessionLine(cameraLine);
+            LOGI("%s", cameraLine);
+        }
+        responseWindow_.clear();
         float bestScore = 0.0f;
         for (int i = 0; i < batch.count; ++i) {
             bestScore = std::max(bestScore, batch.detections[i].score);
@@ -728,6 +733,14 @@ DetectionPipeline::Stats DetectionPipeline::stats() const {
     stats.lockReacquired = tracker_.lockReacquired();
     stats.backend = backend_.load(std::memory_order_relaxed);
     return stats;
+}
+
+void DetectionPipeline::keepSessionLine(const char* line) {
+    std::lock_guard<std::mutex> lock(sessionLogMutex_);
+    if (sessionLog_.size() >= kSessionLogLines) {
+        sessionLog_.pop_front();
+    }
+    sessionLog_.push_back(line);
 }
 
 std::string DetectionPipeline::sessionLog() const {

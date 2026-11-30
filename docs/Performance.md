@@ -59,6 +59,7 @@ adb logcat -s AimBuddy_Native:I
 |------|---------|
 | `Backend: ...` | Once, at start: the choice between CPU and GPU, with the time each took. |
 | `Pipeline: ...` | Detections a second, inference time, frame age (with the copy and wait stages split out), how many frames were replaced by newer ones, and the processor in use. The same lines are kept for the session, whether or not logcat shows them, and can be shared from Settings, About, Export session log. |
+| `Camera: ...` | The camera's answer to the assist finger that the aim planned with over the same five seconds: the latest sideways and up-and-down gain (screen pixels the scene slides per finger pixel) with the lowest and highest in brackets, the delay and how far the figures are trusted. A wide range in brackets means the response changed inside the interval, for example while looking through a scope. Kept in the session log with the `Pipeline:` lines. |
 | `Last frame: ...` | How many targets the last frame had and the best score. |
 | `Camera: ...` | How far the picture slid per look on average, how well that could be measured, how long a look took (on average and at most), and what the assist has learned about the game's response. |
 
