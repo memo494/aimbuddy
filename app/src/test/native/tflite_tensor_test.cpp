@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -124,6 +125,60 @@ TEST(tflite_input_quantizes_planar_rgb_with_the_tensor_parameters) {
     CHECK(output[5] == 0);
     CHECK(output[8] == -128);
     CHECK(output[11] == -64);
+}
+
+// The quantized and half-float inputs are built from a 256-entry table. This pins them to the
+// per-value formula they replaced, for every byte value, in both layouts and over scales and zero
+// points that clamp, round half-way and run off both ends, so the table can never change a tensor.
+TEST(tflite_input_lookup_table_matches_the_per_value_formula_for_every_byte) {
+    constexpr size_t kPixels = 256;  // pixel p holds bytes p, 255 - p and p * 7 (mod 256): every value in every channel
+    uint8_t rgb[kPixels * 3];
+    for (size_t p = 0; p < kPixels; ++p) {
+        rgb[p * 3] = static_cast<uint8_t>(p);
+        rgb[p * 3 + 1] = static_cast<uint8_t>(255 - p);
+        rgb[p * 3 + 2] = static_cast<uint8_t>(p * 7);
+    }
+    struct Quant { TensorType type; float scale; int zeroPoint; };
+    const Quant cases[] = {
+        {TensorType::kInt8, 1.0f / 255.0f, -128}, {TensorType::kInt8, 0.0039215689f, -128},
+        {TensorType::kInt8, 0.0078431377f, 0},    {TensorType::kInt8, 0.003f, -100},
+        {TensorType::kInt8, 0.02f, 5},            {TensorType::kUInt8, 1.0f / 255.0f, 0},
+        {TensorType::kUInt8, 0.0078431377f, 128}, {TensorType::kUInt8, 0.0025f, 3},
+        {TensorType::kFloat16, 0.0f, 0},
+    };
+    for (const Quant& q : cases) {
+        for (const bool channelsFirst : {false, true}) {
+            uint16_t expected[kPixels * 3];
+            for (size_t pixel = 0; pixel < kPixels; ++pixel) {
+                for (size_t channel = 0; channel < 3; ++channel) {
+                    const float normalized = rgb[pixel * 3 + channel] / 255.0f;
+                    const size_t index = channelsFirst ? channel * kPixels + pixel : pixel * 3 + channel;
+                    if (q.type == TensorType::kFloat16) {
+                        expected[index] = floatToFloat16(normalized);
+                    } else {
+                        const int minimum = q.type == TensorType::kInt8 ? -128 : 0;
+                        const int maximum = q.type == TensorType::kInt8 ? 127 : 255;
+                        const int value = std::clamp(static_cast<int>(std::lround(normalized / q.scale + q.zeroPoint)),
+                                                     minimum, maximum);
+                        expected[index] = static_cast<uint16_t>(value - minimum);
+                    }
+                }
+            }
+            if (q.type == TensorType::kFloat16) {
+                uint16_t output[kPixels * 3] = {};
+                CHECK(rgbToTensor(rgb, kPixels, q.type, q.scale, q.zeroPoint, channelsFirst, output));
+                for (size_t i = 0; i < kPixels * 3; ++i) CHECK(output[i] == expected[i]);
+            } else if (q.type == TensorType::kInt8) {
+                int8_t output[kPixels * 3] = {};
+                CHECK(rgbToTensor(rgb, kPixels, q.type, q.scale, q.zeroPoint, channelsFirst, output));
+                for (size_t i = 0; i < kPixels * 3; ++i) CHECK(output[i] + 128 == expected[i]);
+            } else {
+                uint8_t output[kPixels * 3] = {};
+                CHECK(rgbToTensor(rgb, kPixels, q.type, q.scale, q.zeroPoint, channelsFirst, output));
+                for (size_t i = 0; i < kPixels * 3; ++i) CHECK(output[i] == expected[i]);
+            }
+        }
+    }
 }
 
 TEST(tflite_resize_reuses_the_same_ncnn_sampling_with_padded_rows) {
