@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Paths FileProvider may share. Only the cache directory, where the exported session log is written. -->
+<paths>
+    <cache-path name="session-log" path="." />
+</paths>

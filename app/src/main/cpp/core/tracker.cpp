@@ -109,6 +109,8 @@ void Tracker::reset() {
     trackCount_ = 0;
     lostCount_ = 0;
     nextId_ = 1;
+    lockLost_.store(0, std::memory_order_relaxed);
+    lockReacquired_.store(0, std::memory_order_relaxed);
     hasArrival_ = false;
     latestArrivalNs_ = 0;
     arrivalGapNs_ = 0;
@@ -557,6 +559,7 @@ void Tracker::update(const Detection* detections, int count, int64_t captureNs, 
         (wasScanned ? track.missNs : track.unobservedNs) += stepNs[i];
         if (track.missNs > coastNs() || track.unobservedNs > config_.unobservedNs) {
             rememberLost(track, captureNs);
+            lockLost_.fetch_add(1, std::memory_order_relaxed);
             removeTrackAt(i);
         }
     }
@@ -602,6 +605,7 @@ void Tracker::update(const Detection* detections, int count, int64_t captureNs, 
         tracks_[trackCount_ - 1].matchedNow = true;
         if (recalledFrom[strong[s]] >= 0) {
             recall(tracks_[trackCount_ - 1], lost_[recalledFrom[strong[s]]], detection);
+            lockReacquired_.fetch_add(1, std::memory_order_relaxed);
         }
     }
     for (int i = lostCount_ - 1; i >= 0; --i) {

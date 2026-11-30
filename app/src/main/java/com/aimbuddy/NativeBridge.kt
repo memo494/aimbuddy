@@ -57,6 +57,10 @@ object NativeBridge {
     @JvmStatic
     external fun settingsSnapshot(): String
 
+    /** The session's Pipeline lines, with a header, for the export action. Empty before the first run. */
+    @JvmStatic
+    external fun sessionLog(): String
+
     /** Changes one setting by name; unknown names and unreadable numbers change nothing. */
     @JvmStatic
     external fun setSetting(name: String, value: String)

@@ -35,14 +35,18 @@ TEST(the_same_bytes_give_the_same_fingerprint) {
 TEST(one_changed_bit_anywhere_changes_the_fingerprint) {
     const std::vector<uint8_t> bytes = someBytes(1001, 2);   // not a multiple of eight, so the tail is covered too
     const uint64_t original = of(bytes);
-    for (size_t at = 0; at < bytes.size(); at += 37) {
+    // Every 37th byte, then the last one, which that stride does not reach. The last byte goes
+    // through the same indexed path as the others rather than `copy.back()`: GCC 15 at -O2 reads
+    // `back()` on a copied vector as a possible index -1 and fails the -Werror build
+    // (-Warray-bounds), although the vector here always holds 1001 bytes.
+    std::vector<size_t> positions;
+    for (size_t at = 0; at < bytes.size(); at += 37) positions.push_back(at);
+    positions.push_back(bytes.size() - 1);
+    for (const size_t at : positions) {
         std::vector<uint8_t> changed = bytes;
         changed[at] ^= 0x10;
         CHECK(of(changed) != original);
     }
-    std::vector<uint8_t> lastByte = bytes;
-    lastByte.back() ^= 0x01;
-    CHECK(of(lastByte) != original);
 }
 
 TEST(a_block_and_the_same_block_with_zeros_after_it_differ) {

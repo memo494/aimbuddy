@@ -470,7 +470,7 @@ flowchart LR
 
 ## Benchmarks
 
-Three kinds of figure follow, and each says where it was measured. No phone has been benchmarked for this README: the performance readout (Settings, Overlay) and the Info tab of the in-game menu show the figures for yours, and [docs/Performance.md](docs/Performance.md) says how to read them.
+Three kinds of figure follow, and each says where it was measured. No phone has been benchmarked for this README: the performance readout (Settings, Overlay) and the Info tab of the in-game menu show the figures for yours, and [docs/Performance.md](docs/Performance.md) says how to read them. The Info tab also shows how many locks were lost this run and how many came back, and Settings, About can export the session log.
 
 ### Per-frame steps on a computer
 

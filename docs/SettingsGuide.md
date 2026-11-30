@@ -8,6 +8,10 @@ Where the settings are kept, and the limits each value is held to, are in `app/s
 
 The round button over the game opens it. Visuals, Aim assist and Info are tabs at the top, and they stay in view while the page under them scrolls. Drag a finger up or down on a page to scroll it; a finger that moves sideways drags a slider instead. Close and Stop AimBuddy are at the bottom of every page. A tap outside the menu closes it, and holding the button for two seconds stops AimBuddy.
 
+## Modes
+
+At the top of Settings, one tap sets several settings at once. Balanced is the defaults. Fastest lock lowers the confidence to 35%, widens the detection area to 300 px and the aim reach to 300 px, raises the aim strength to 80% and switches the performance readout on: locks come faster, at the cost of more false boxes. Battery saver raises the confidence to 65%, narrows the detection area to 150 px and the aim reach to 150 px, and lowers the aim strength to 50%: fewer detections, less work for the phone. A mode only sets values you could already set by hand, and changing any of them by hand afterwards leaves no mode selected.
+
 ## Overlay
 
 | Setting | Default | What it does |
@@ -86,7 +90,7 @@ The touch area is where the assist's finger rests. Move and resize it from the A
 
 ## About
 
-The version, whether a newer one is available, and a switch for checking by itself when the app opens. There are also links to the source code and the license, and the list of open source notices. Reset all settings puts everything back to how it started and keeps the language.
+The version, whether a newer one is available, and a switch for checking by itself when the app opens. There are also links to the source code and the license, and the list of open source notices. Export session log writes the session's `Pipeline:` lines to a file and offers it to share, so a slow or hot session can be looked at away from the phone. Reset all settings puts everything back to how it started and keeps the language.
 
 ## Where the settings live
 

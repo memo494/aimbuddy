@@ -49,7 +49,10 @@ public:
         float copyMs = 0.0f;                ///< Time the capture thread spent copying the detector's region.
         float waitMs = 0.0f;                ///< Time the pipeline thread spent waiting for the newest frame.
         float detectionsPerSecond = 0.0f;
+        float maxRatePerSecond = 0.0f;      ///< The thermal limit in force, 0 when the phone is cool.
         uint64_t replacedFrames = 0;        ///< Frames skipped because a newer one arrived first.
+        uint64_t lockLost = 0;              ///< Confirmed targets forgotten after coasting.
+        uint64_t lockReacquired = 0;        ///< Forgotten targets recognised again on return.
         const char* backend = "";
     };
 
@@ -154,6 +157,11 @@ public:
     Tracker& tracker() { return tracker_; }
     Stats stats() const;
 
+    /// The session's Pipeline lines (one every five seconds while running), with a header saying
+    /// which processor ran the model and how many locks were lost and won back. Kept whether or
+    /// not logcat shows them — release builds log errors only — so the player can export them.
+    std::string sessionLog() const;
+
 private:
     void run();
     void applyConfidenceIfChanged(float& applied);
@@ -252,6 +260,12 @@ private:
     std::atomic<const char*> backend_{""};
     std::atomic<int64_t> lastBatchNs_{0};   ///< When the newest result came; read by stats() from another thread.
     int64_t lastLogNs_ = 0;
+
+    /// The session log: the last few minutes of Pipeline lines, newest last. Written on the
+    /// pipeline thread, read from the UI thread when the player exports it.
+    static constexpr size_t kSessionLogLines = 240;   ///< 20 minutes at one line every 5 s.
+    mutable std::mutex sessionLogMutex_;
+    std::deque<std::string> sessionLog_;
 };
 
 }  // namespace aimbuddy

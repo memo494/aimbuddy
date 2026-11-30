@@ -327,6 +327,12 @@ JNIEXPORT jstring JNICALL Java_com_aimbuddy_NativeBridge_settingsSnapshot(JNIEnv
     return env->NewStringUTF(text.c_str());
 }
 
+/// The session's Pipeline lines for the export action (see DetectionPipeline::sessionLog).
+JNIEXPORT jstring JNICALL Java_com_aimbuddy_NativeBridge_sessionLog(JNIEnv* env, jclass /* clazz */) {
+    const std::string text = g_pipeline.sessionLog();
+    return env->NewStringUTF(text.c_str());
+}
+
 /// Changes one setting by name. Unknown names and unreadable numbers change nothing; values are kept in range.
 JNIEXPORT void JNICALL Java_com_aimbuddy_NativeBridge_setSetting(JNIEnv* env, jclass /* clazz */, jstring name, jstring value) {
     const std::string settingName = toStdString(env, name);

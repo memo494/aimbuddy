@@ -20,6 +20,8 @@ The capture hands each frame to the detector through a mailbox that keeps only t
 
 When the assist starts, the model is timed on the CPU and on the GPU (Vulkan), three warm-up runs and twelve timed ones each, and the median counts. The GPU is used only if it takes less than 80% of the CPU's time, because the game needs the GPU too. The GPU must also give the CPU's answer to a test picture (the values of the two outputs, sorted, within 5% of the CPU's range at 64 ranks, and none that is not a number), or the CPU is used; the log says `The GPU's answer matches the CPU's` or `does not match`. A phone without a working Vulkan driver uses the CPU.
 
+A `.tflite` model gets the same treatment through the LiteRT GPU detector: at pipeline start the LiteRT CompiledModel backend (GPU first, then NPU, then CPU, each needing a successful warm-up invoke) is timed against the TFLite CPU detector on a probe picture and used only when it is faster than 80% of the CPU time and its raw output matches the CPU's. NCNN stays the default for `.param` models, and the default model (General 2) is an NCNN model, so the GPU path only serves a `.tflite` model the player has chosen. There is no QNN path: QNN runs only on Snapdragon Hexagon NPUs, and the NPU step of the LiteRT ladder only ever wins if the LiteRT build on the device resolves it — and the gate still has to measure it faster first.
+
 On the CPU the model runs on at most three of the fast cores, and the little cores stay free for the game and the system. Idle worker threads sleep after one millisecond instead of spinning, which keeps the phone cooler between frames.
 
 ## A screen that does not change costs nothing
@@ -28,7 +30,7 @@ The screen capture only delivers a frame when the screen changes, and the overla
 
 ## When the phone gets hot
 
-Android reports how hot the phone is. While AimBuddy runs it listens: when the phone is warm (the system's "moderate" level) AimBuddy runs at most 30 detections a second, and when it is hot ("severe" or worse) at most 15. It goes back to full speed once the phone has cooled down. Frames over the limit are skipped, not held back, so the targets AimBuddy reports are as fresh as ever, only fewer. The performance readout shows the lower rate while this lasts. A phone that stays cool is never slowed down.
+Android reports how hot the phone is. While AimBuddy runs it listens: when the phone is warm (the system's "moderate" level) AimBuddy runs at most 30 detections a second, and when it is hot ("severe" or worse) at most 15. It goes back to full speed once the phone has cooled down. Frames over the limit are skipped, not held back, so the targets AimBuddy reports are as fresh as ever, only fewer. The performance readout shows the lower rate while this lasts, and says at what rate detection is capped (for example `max 15/s`); the Info tab of the in-game menu says whether the phone is cool, warm or hot. A phone that stays cool is never slowed down.
 
 ## Reading the performance readout
 
@@ -39,6 +41,9 @@ Switch it on under Settings, Overlay, Performance readout. It sits at the top ri
 | `42/s` | Detections finished each second. The rate at which the screen updates is the ceiling, because a picture that did not change is not captured again, so it reads 0 while nothing on the screen changes. |
 | `21 ms` | The age of a result when it is ready, counted from the moment its frame was on screen. This is the delay the aim has to make up for. Lower is better. |
 | `GPU` | Which processor runs the model. |
+| `max 15/s` | Only while the phone is hot: the cap the thermal limit puts on detections a second. |
+
+The Info tab of the in-game menu also shows how many locks were lost this run and how many came back: a lock is lost when a confirmed target is forgotten after coasting, and won back when it shows again on its path and is recognised.
 
 If the rate is low or the age is high, the detector is the bottleneck. Close other apps, lower the game's graphics, or try a lighter model. The detection area has little effect on speed: the model always reads the same number of pixels, so a smaller area only makes targets larger in its eyes, and the area is never smaller than the model's input or larger than 1.75 times it.
 
@@ -53,7 +58,7 @@ adb logcat -s AimBuddy_Native:I
 | Line | Meaning |
 |------|---------|
 | `Backend: ...` | Once, at start: the choice between CPU and GPU, with the time each took. |
-| `Pipeline: ...` | Detections a second, inference time, frame age, how many frames were replaced by newer ones, and the processor in use. |
+| `Pipeline: ...` | Detections a second, inference time, frame age (with the copy and wait stages split out), how many frames were replaced by newer ones, and the processor in use. The same lines are kept for the session, whether or not logcat shows them, and can be shared from Settings, About, Export session log. |
 | `Last frame: ...` | How many targets the last frame had and the best score. |
 | `Camera: ...` | How far the picture slid per look on average, how well that could be measured, how long a look took (on average and at most), and what the assist has learned about the game's response. |
 

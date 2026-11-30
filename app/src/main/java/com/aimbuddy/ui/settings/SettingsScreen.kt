@@ -89,6 +89,7 @@ class SettingsActions(
     val updateAction: () -> Unit,
     val setAutoUpdateCheck: (Boolean) -> Unit,
     val openTouchAccess: () -> Unit,
+    val exportSessionLog: () -> Unit,
 )
 
 /**
@@ -115,6 +116,7 @@ fun SettingsScreen(
         maxWidth = 1200.dp,
         gridState = listState,
     ) {
+        item { ModeGroup(settings, actions) }
         item { OverlayGroup(settings, actions) }
         item { DetectionGroup(settings, actions) }
         item { AimGroup(settings, actions) }
@@ -157,6 +159,61 @@ fun SettingsScreen(
     }
     if (showNotices) {
         NoticesDialog(onDismiss = { showNotices = false })
+    }
+}
+
+/** A ready-made set of values for settings the player could already set by hand. */
+private class SettingsMode(
+    val title: Int,
+    val confidence: Float,
+    val zoneRadius: Float,
+    val aimStrength: Float,
+    val aimReach: Float,
+    val showPerformance: Boolean,
+)
+
+/** The modes: the defaults, a faster lock at the cost of more false boxes and a wider search,
+ * and a slower, cooler run. Each is only a bundle of existing settings. */
+private val SettingsModes = listOf(
+    SettingsMode(R.string.s_mode_balanced, 0.5f, 200f, 0.6f, 220f, false),
+    SettingsMode(R.string.s_mode_fastest, 0.35f, 300f, 0.8f, 300f, true),
+    SettingsMode(R.string.s_mode_battery, 0.65f, 150f, 0.5f, 150f, false),
+)
+
+/**
+ * One tap that sets several settings at once. Which mode is shown as selected is read back from
+ * the settings themselves: change any of the covered settings by hand afterwards and no mode is
+ * selected, because the values no longer match any bundle.
+ */
+@Composable
+private fun ModeGroup(settings: SettingsView, actions: SettingsActions) {
+    val selected = SettingsModes.indexOfFirst { mode ->
+        abs(settings.float("confidence", 0.5f) - mode.confidence) < 0.001f &&
+            abs(settings.float("detectionZoneRadius", 200f) - mode.zoneRadius) < 0.001f &&
+            abs(settings.float("aimStrength", 0.6f) - mode.aimStrength) < 0.001f &&
+            abs(settings.float("aimFovRadius", 220f) - mode.aimReach) < 0.001f &&
+            settings.bool("showPerformance", false) == mode.showPerformance
+    }
+    Group(footer = stringResource(R.string.s_mode_footer)) {
+        row {
+            SegmentedRow(
+                title = stringResource(R.string.s_mode),
+                options = SettingsModes.map { stringResource(it.title) },
+                selected = selected,
+                onSelect = { index ->
+                    val mode = SettingsModes[index]
+                    actions.setAll(
+                        listOf(
+                            "confidence" to mode.confidence.toString(),
+                            "detectionZoneRadius" to mode.zoneRadius.toString(),
+                            "aimStrength" to mode.aimStrength.toString(),
+                            "aimFovRadius" to mode.aimReach.toString(),
+                            "showPerformance" to if (mode.showPerformance) "1" else "0",
+                        )
+                    )
+                },
+            )
+        }
     }
 }
 
@@ -483,6 +540,13 @@ private fun AboutGroup(updateStatus: UpdateStatus, autoUpdateCheck: Boolean, act
                 title = stringResource(R.string.about_notices),
                 trailing = { Chevron() },
                 onClick = onShowNotices,
+            )
+        }
+        row {
+            ListRow(
+                title = stringResource(R.string.s_export_log),
+                trailing = { Chevron() },
+                onClick = actions.exportSessionLog,
             )
         }
     }
