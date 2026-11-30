@@ -84,6 +84,10 @@ struct TrackerConfig {
     // --- Matching ---
     float highScore = 0.40f;          ///< Detections at or above this are matched to existing targets first.
     float lowScore = 0.12f;           ///< Detections between lowScore and highScore only keep tracked targets alive.
+    float lockedLowScore = 0.08f;     ///< Detections between lockedLowScore and lowScore only keep a confirmed,
+                                      ///< already tracked target alive: a blurred target's weak box must not let the
+                                      ///< lock die on the very frames it is hardest to see. They can never start a
+                                      ///< target or keep a tentative one alive.
     float birthScore = 0.50f;         ///< A new target needs a detection at least this confident.
     int confirmHits = 3;              ///< Matches needed before a new target counts as real.
     float showTentativeScore = 0.90f; ///< A tentative target this confident is drawn right away.
@@ -92,21 +96,6 @@ struct TrackerConfig {
                                       ///< of where the target is expected, so a neighbour is never mistaken for it.
     float lowStageIou = 0.20f;        ///< Minimum overlap in the low confidence pass.
     float lowStageGateSigmas = 2.5f;  ///< The same limit, tighter, in the low confidence pass.
-    // --- Buffered overlap (C-BIoU) ---
-    // After the plain-overlap pass, confirmed targets that are still unmatched are tried again with both boxes
-    // expanded around their centres, first by a small buffer, then by a large one. That is what keeps a fast
-    // target whose boxes no longer overlap between detections: at 15 detections a second a target at 400 px/s
-    // moves 27 px between results, more than a small box is wide, so plain overlap is exactly zero.
-    // The buffer for one target grows with how far it could have travelled since it was last seen, and it is
-    // only offered to a target that is actually moving: a target standing still gets no buffer at all, because
-    // a box near it is another person or a false box, not it moving. Set both ratios to 0 to switch the
-    // buffered passes off and get exactly the old behaviour.
-    float smallBufferRatio = 0.4f;    ///< First buffered pass: each side grows by this fraction of the box.
-    float largeBufferRatio = 0.9f;    ///< Second buffered pass, for targets still unmatched: same, larger.
-    float bufferSpeedScale = 1.0f;    ///< How much the buffer grows with measured speed: buffer = base *
-                                      ///< (1 + scale * speed * time-since-last-seen / box height).
-    float bufferMinSpeedPerBox = 0.5f;  ///< A target slower than this (in box heights per second) gets no
-                                        ///< buffer: it is standing still, so its boxes still overlap.
     float maxAreaRatio = 25.0f;       ///< Boxes whose areas differ by more than this never match. Wide on
                                       ///< purpose: a target peeking from cover changes area a lot at once.
     float containmentWeight = 0.6f;   ///< Counts a box lying inside the other as this fraction of a full overlap.
@@ -162,9 +151,7 @@ struct TrackerConfig {
  * Each update takes the detector's boxes and does four things:
  *  1. moves every known target forward to the time the frame was captured;
  *  2. pairs boxes with targets, strongest detections first, then lets weaker detections keep
- *     targets that would otherwise be lost (the idea behind ByteTrack). Targets still unmatched
- *     after the plain-overlap pass are tried again with both boxes expanded (buffered overlap),
- *     so a fast target whose boxes no longer touch between detections is still recognised;
+ *     targets that would otherwise be lost (the idea behind ByteTrack);
  *  3. refines each paired target with a Kalman filter, which smooths the box and measures
  *     the target's speed;
  *  4. starts new targets from unpaired strong detections and retires targets that stayed
@@ -280,19 +267,12 @@ private:
     float velocityTrust(float velocity, float velocityVariance) const;
     float measurementVariance(float boxHeight, float score) const;
     void predictTrack(Track& track, int64_t toNs) const;
-    void correctTrack(Track& track, const Detection& detection, bool trusted = false) const;
+    void correctTrack(Track& track, const Detection& detection) const;
     void startTrack(const Detection& detection, int64_t captureNs);
-    /// Scores one track/detection pair. `bufferRatio` expands both boxes around their centres before the overlap
-    /// is measured (0 means the boxes as they are); the distance fallback for pairs that still do not overlap is
-    /// unchanged.
-    float pairCost(const Track& track, const Detection& detection, const MatchGate& gate,
-                   float bufferRatio = 0.0f) const;
-    /// Pairs the given tracks with the given detections by lowest total cost (Hungarian). When
-    /// `trackBufferRatios` is given it holds one buffer ratio per track, in the order of `trackIndices`;
-    /// otherwise every pair is scored with no buffer.
+    float pairCost(const Track& track, const Detection& detection, const MatchGate& gate) const;
     int matchPass(const int* trackIndices, int trackCount, const int* detectionIndices,
                   int detectionCount, const Detection* detections, const MatchGate& gate,
-                  Match* matches, const float* trackBufferRatios = nullptr) const;
+                  Match* matches) const;
     void projectTrack(const Track& track, int64_t atNs, TrackView& view) const;
     void removeDuplicates();
     void removeTrackAt(int index);

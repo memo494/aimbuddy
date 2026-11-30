@@ -10,7 +10,8 @@ Every source is brought to one form:
     neither a target nor background.
   - The own character is decided per video (own_character.py); a PUBG Mobile square that shows a broadcast face card is
     left out; only some squares with nobody in them are kept.
-  - Some training squares get a little motion blur, and in some a player is partly covered by a piece of the scenery
+  - Some training squares get a little motion blur — a random-direction smear, a horizontal strafe smear, or a
+    radial camera-pan smear — and in some a player is partly covered by a piece of the scenery
     from elsewhere in the frame (its label shrinks to what is left in view), so the model sees players that move and
     players behind cover.
 Videos are split by video (sources.py); PC pictures keep their own train and validation splits.
@@ -48,6 +49,9 @@ MIN_VISIBLE_HEAD = 0.60
 MIN_VISIBLE_SELF = 0.15
 KEEP_EMPTY = 0.35               # share of squares with nobody in them that are kept
 BLUR_SHARE = 0.15               # share of training squares with motion blur
+BLUR_STRAFE_SHARE = 0.05        # ... of those, a horizontal strafe smear (a player running sideways)
+BLUR_RADIAL_SHARE = 0.04        # ... of those, a radial camera-pan smear (the view turning)
+# the rest of BLUR_SHARE (0.06) keeps the old random-direction smear
 COVER_SHARE = 0.15              # share of training squares with a player partly covered
 FACE_MAX_ASPECT = 1.3           # a labelled person no taller than this many widths...
 FACE_MIN_HEAD = 0.35            # ...whose head is over this share of its height is a face on a broadcast panel
@@ -159,6 +163,35 @@ def motion_blur(crop, rng):
     return cv2.filter2D(crop, -1, kernel / max(float(kernel.sum()), 1e-6))
 
 
+def strafe_blur(crop, rng):
+    """Smears the square horizontally, as a strafing player does: the player runs sideways across the screen, so the
+    smear runs along its width, longer than the random-direction smear. A little tilt, as the player bobs."""
+    length = rng.choice((9, 11, 13, 15))
+    kernel = np.zeros((length, length), np.float32)
+    kernel[length // 2, :] = 1.0 / length
+    angle = rng.uniform(-5, 5)
+    matrix = cv2.getRotationMatrix2D((length / 2 - 0.5, length / 2 - 0.5), angle, 1.0)
+    kernel = cv2.warpAffine(kernel, matrix, (length, length))
+    return cv2.filter2D(crop, -1, kernel / max(float(kernel.sum()), 1e-6))
+
+
+def radial_blur(crop, rng):
+    """Smears the square outwards from its centre, as a camera pan does: while the view turns, every point moves
+    along the ray from the middle of the turn, so the blur follows those rays. Made by averaging a few copies of the
+    square scaled about its centre; at the centre nothing moves, at the edge it moves most."""
+    height, width = crop.shape[:2]
+    cx, cy = width / 2.0, height / 2.0
+    strength = rng.uniform(0.02, 0.06)   # how far the edge moves, as a share of the square
+    steps = 5
+    out = np.zeros_like(crop, dtype=np.float32)
+    for i in range(steps):
+        scale = 1.0 + strength * (i - steps // 2) / (steps // 2)
+        matrix = cv2.getRotationMatrix2D((cx, cy), 0.0, scale)
+        out += cv2.warpAffine(crop, matrix, (width, height), flags=cv2.INTER_LINEAR,
+                              borderMode=cv2.BORDER_REPLICATE).astype(np.float32)
+    return np.clip(out / steps, 0, 255).astype(crop.dtype)
+
+
 def write_square(frame, square, labels, out, name, rng, augment, drop_faces=False):
     """Cuts one square, paints what cannot be vouched for, writes the picture and its labels.
 
@@ -202,8 +235,14 @@ def write_square(frame, square, labels, out, name, rng, augment, drop_faces=Fals
     lines = [(cls, [v * scale for v in p]) for cls, p in lines]
     if augment and rng.random() < COVER_SHARE:
         lines = cover_one(crop, lines, rng)
-    if augment and rng.random() < BLUR_SHARE:
-        crop = motion_blur(crop, rng)
+    if augment:
+        roll = rng.random()
+        if roll < BLUR_STRAFE_SHARE:
+            crop = strafe_blur(crop, rng)
+        elif roll < BLUR_STRAFE_SHARE + BLUR_RADIAL_SHARE:
+            crop = radial_blur(crop, rng)
+        elif roll < BLUR_SHARE:
+            crop = motion_blur(crop, rng)
     cv2.imwrite(str(out[0] / f"{name}.jpg"), crop, [cv2.IMWRITE_JPEG_QUALITY, 93])
     with open(out[1] / f"{name}.txt", "w", encoding="utf-8") as handle:
         for cls, (a, b, c, d) in lines:

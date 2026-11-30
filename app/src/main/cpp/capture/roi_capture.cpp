@@ -81,9 +81,12 @@ bool RoiCapture::ingest(AHardwareBuffer* buffer, int64_t imageTimestampNs) {
     const uint8_t* source = static_cast<const uint8_t*>(pixels) +
                             static_cast<size_t>(roi.y) * strideBytes + static_cast<size_t>(roi.x) * 4;
     uint8_t* target = frame.rgba.data();
+    const int64_t copyStartNs = steadyNowNs();
     for (int row = 0; row < roi.side; ++row) {
         std::memcpy(target + row * sideBytes, source + row * strideBytes, sideBytes);
     }
+    lastCopyMs_.store(static_cast<float>(steadyNowNs() - copyStartNs) * 1e-6f,
+                      std::memory_order_relaxed);
     AHardwareBuffer_unlock(buffer, nullptr);
 
     const int64_t now = steadyNowNs();

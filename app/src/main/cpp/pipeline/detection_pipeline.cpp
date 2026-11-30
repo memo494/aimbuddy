@@ -166,9 +166,11 @@ void DetectionPipeline::applyConfidenceIfChanged(float& applied) {
     }
     const TrackerConfig config = TrackerConfig::forConfidence(requested);
     tracker_.setConfig(config);
-    detector_.setMinScore(config.lowScore);
+    // The detector floor is the locked-low score, so a confirmed target's faint box reaches the
+    // tracker at all. The tracker still only lets such a box keep a confirmed target alive.
+    detector_.setMinScore(config.lockedLowScore);
     if (tfliteDetector_) {
-        tfliteDetector_->setMinScore(config.lowScore);
+        tfliteDetector_->setMinScore(config.lockedLowScore);
     }
     applied = requested;
 }
@@ -449,6 +451,14 @@ void DetectionPipeline::recordStats(const DetectionBatch& batch, int64_t finishe
                        std::memory_order_relaxed);
     const float ageMs = static_cast<float>(finishedNs - batch.captureNs) * 1e-6f;
     frameAgeMs_.store(smooth(frameAgeMs_.load(std::memory_order_relaxed), ageMs), std::memory_order_relaxed);
+    // The stage split of that age: the region copy on the capture thread, and the wait for the
+    // newest frame on this thread. What is left over after inference, copy and wait is the time
+    // the frame spent in the compositor and the ImageReader before the app ever saw it.
+    copyMs_.store(smooth(copyMs_.load(std::memory_order_relaxed), capture_.lastCopyMs()),
+                  std::memory_order_relaxed);
+    waitMs_.store(smooth(waitMs_.load(std::memory_order_relaxed),
+                         lastWaitMs_.load(std::memory_order_relaxed)),
+                  std::memory_order_relaxed);
     const int64_t previousNs = lastBatchNs_.load(std::memory_order_relaxed);
     if (previousNs > 0 && finishedNs > previousNs) {
         if (finishedNs - previousNs > kIdleAfterNs) {
@@ -463,8 +473,9 @@ void DetectionPipeline::recordStats(const DetectionBatch& batch, int64_t finishe
 
     if (finishedNs - lastLogNs_ >= kStatsLogIntervalNs) {
         const Stats snapshot = stats();
-        LOGI("Pipeline: %.1f detections/s, inference %.1f ms, frame age %.1f ms, %llu frames replaced, %s",
+        LOGI("Pipeline: %.1f detections/s, inference %.1f ms, frame age %.1f ms (copy %.1f ms, wait %.1f ms), %llu frames replaced, %s",
              snapshot.detectionsPerSecond, snapshot.inferenceMs, snapshot.frameAgeMs,
+             snapshot.copyMs, snapshot.waitMs,
              static_cast<unsigned long long>(snapshot.replacedFrames), snapshot.backend);
         float bestScore = 0.0f;
         for (int i = 0; i < batch.count; ++i) {
@@ -520,10 +531,14 @@ void DetectionPipeline::run() {
     DetectionBatch batch;
     float appliedConfidence = -1.0f;
     while (running_.load(std::memory_order_acquire)) {
+        const int64_t waitStartNs = steadyNowNs();
         RoiFrame* frame = capture_.mailbox().waitForLatest(kFrameWait);
         if (frame == nullptr) {
             continue;
         }
+        // Only a wait that ended with a frame counts: a timeout means no frame arrived at all.
+        lastWaitMs_.store(static_cast<float>(steadyNowNs() - waitStartNs) * 1e-6f,
+                          std::memory_order_relaxed);
         if (!thinner_.accept(frame->captureTimeNs)) {
             capture_.mailbox().endRead();   // the phone asked for fewer detections: this frame is left out
             continue;
@@ -572,6 +587,8 @@ DetectionPipeline::Stats DetectionPipeline::stats() const {
     Stats stats;
     stats.inferenceMs = inferenceMs_.load(std::memory_order_relaxed);
     stats.frameAgeMs = frameAgeMs_.load(std::memory_order_relaxed);
+    stats.copyMs = copyMs_.load(std::memory_order_relaxed);
+    stats.waitMs = waitMs_.load(std::memory_order_relaxed);
     const int64_t lastNs = lastBatchNs_.load(std::memory_order_relaxed);
     const bool idle = lastNs > 0 && steadyNowNs() - lastNs > kIdleAfterNs;
     stats.detectionsPerSecond = idle ? 0.0f : detectionsPerSecond_.load(std::memory_order_relaxed);
