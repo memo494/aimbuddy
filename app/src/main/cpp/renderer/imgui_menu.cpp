@@ -75,6 +75,7 @@ int g_windowHeight = 0;
 
 std::atomic<bool> g_menuVisible{false};
 std::atomic<bool> g_zoneEditing{false};   ///< The touch area editor is open. Like the menu, it makes the window take touches.
+std::atomic<bool> g_fireEditing{false};   ///< The fire button editor is open. Like the menu, it makes the window take touches.
 std::atomic<bool> g_picking{false};       ///< The player is being asked to tap a colour. The window takes the touches for that.
 std::atomic<uint64_t> g_frameCount{0};
 
@@ -944,8 +945,6 @@ bool handleZoneTouch(int action, float x, float y) {
 // marker onto the game's fire button, or tap the button to put the marker there at once. While it
 // is open the window takes every touch and the assist is paused, so the player's finger and the
 // assist's never meet.
-
-std::atomic<bool> g_fireEditing{false};   ///< The fire button editor is open. Like the menu, it makes the window take touches.
 
 /// Where the fire button is, in overlay window pixels.
 ImVec2 firePoint(const Settings& settings, const ImVec2& origin) {
