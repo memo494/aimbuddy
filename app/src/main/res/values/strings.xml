@@ -171,6 +171,8 @@
     <string name="s_colour_tolerance">Colour tolerance</string>
     <string name="s_colour_smallest">Smallest target</string>
     <string name="s_zone">Detection area</string>
+    <string name="s_ignore_own">Ignore your own character</string>
+    <string name="s_ignore_own_subtitle">Only for models without their own ignore class. AimBuddy General already ignores you.</string>
     <string name="s_aim_at">Aim at</string>
     <string name="s_head">Head</string>
     <string name="s_chest">Chest</string>

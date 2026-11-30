@@ -24,6 +24,7 @@ TEST(settings_survive_a_round_trip) {
     original.showAimReach = false;
     original.assistEnabled = true;
     original.detector = 1;
+    original.ignoreOwnCharacter = false;
     original.colourLearned = true;
     original.colourHue = 292.5f;
     original.colourSaturation = 0.62f;
@@ -61,6 +62,7 @@ TEST(settings_survive_a_round_trip) {
     CHECK(!loaded.showDetectionArea && !loaded.showAimReach);
     CHECK(!loaded.assistEnabled);   // the assist is never saved: it starts off every run
     CHECK(loaded.detector == 1 && loaded.colourLearned);
+    CHECK(!loaded.ignoreOwnCharacter);
     CHECK_NEAR(loaded.colourHue, 292.5, 1e-4);
     CHECK_NEAR(loaded.colourSaturation, 0.62, 1e-6);
     CHECK_NEAR(loaded.colourValue, 0.55, 1e-6);
