@@ -10,6 +10,7 @@ using aimbuddy::EgoMotion;
 using aimbuddy::ScanRegion;
 using aimbuddy::TrackPhase;
 using aimbuddy::Tracker;
+using aimbuddy::TrackerConfig;
 using aimbuddy::TrackView;
 
 namespace {
@@ -707,6 +708,98 @@ TEST(tracker_keeps_a_target_whose_box_jumps_away_when_the_next_frame_misses_it) 
     CHECK(tracker.snapshot(11 * 33 * kMs, views, aimbuddy::kMaxTracks) == 1);
     CHECK(views[0].id == before.id);
     CHECK(views[0].phase != TrackPhase::kTentative);
+}
+
+TEST(tracker_keeps_a_fast_small_target_when_it_turns_around) {
+    // A distant target is a small box (20x40 px). It speeds up from standing still at 600 px/s^2, so its
+    // speed is learned while its boxes still overlap, and at 400 px/s it turns around in one step: the box
+    // the detector reports next is 53 px from where the filter expected it, plain overlap is exactly zero,
+    // and the old code loses the target altogether (each frame starts a tentative target the tighter
+    // tentative gate then refuses to follow). With the buffered passes the confirmed target is recognised
+    // at once, under the same identity, and the box follows it around the turn.
+    // (A target jumping from 0 to 400 px/s in a single frame is not tested: no person accelerates that
+    // fast, 12,000 px/s^2 against the agile filter's 800, and the plain pass already tracks a target
+    // speeding up at a believable rate, as the acceleration below shows.)
+    const int frameMs = 67;  // 15 detections a second, the hot cap
+    struct Outcome {
+        int drawn = 0;
+        int startId = -1;
+        int finalId = -1;
+        float finalCenterX = 0.0f;
+    };
+    auto run = [&](const TrackerConfig& config) {
+        Outcome outcome;
+        Tracker tracker(config);
+        // Speed up from rest: x = 500 + 300 * t^2, 12 frames.
+        for (int frame = 0; frame < 12; ++frame) {
+            const float t = frame * frameMs / 1000.0f;
+            Detection d = box(500.0f + 300.0f * t * t, 400.0f, 20.0f, 40.0f, 0.8f);
+            tracker.update(&d, 1, frame * frameMs * kMs, nullptr);
+        }
+        TrackView before;
+        const float turnX = 500.0f + 300.0f * (11 * frameMs / 1000.0f) * (11 * frameMs / 1000.0f);
+        CHECK(viewNear(tracker, 11 * frameMs * kMs, turnX, 400.0f, &before));
+        outcome.startId = before.id;
+        // Turn around and run back at 400 px/s for 6 frames.
+        for (int k = 1; k <= 6; ++k) {
+            const float x = turnX - 400.0f * (k * frameMs / 1000.0f);
+            Detection d = box(x, 400.0f, 20.0f, 40.0f, 0.8f);
+            tracker.update(&d, 1, (11 + k) * frameMs * kMs, nullptr);
+        }
+        TrackView views[aimbuddy::kMaxTracks];
+        outcome.drawn = tracker.snapshot(17 * frameMs * kMs, views, aimbuddy::kMaxTracks);
+        if (outcome.drawn > 0) {
+            outcome.finalId = views[0].id;
+            outcome.finalCenterX = views[0].centerX;
+        }
+        return outcome;
+    };
+
+    const Outcome on = run(TrackerConfig());
+    CHECK(on.drawn == 1);
+    CHECK(on.finalId == on.startId);  // the same target, still under its first identity
+    const float finalX = 500.0f + 300.0f * (11 * frameMs / 1000.0f) * (11 * frameMs / 1000.0f) -
+                         400.0f * (6 * frameMs / 1000.0f);
+    CHECK_NEAR(on.finalCenterX, finalX, 5.0);  // and the box is on the target, not trailing it
+    const TrackerConfig off = [] {
+        TrackerConfig config;
+        config.smallBufferRatio = 0.0f;
+        config.largeBufferRatio = 0.0f;
+        return config;
+    }();
+    const Outcome offResult = run(off);
+    CHECK(offResult.drawn == 0);  // nothing is drawn on the fast target at all without the buffers
+}
+
+TEST(tracker_does_not_give_a_neighbour_to_a_missed_target_at_large_buffer) {
+    // The large buffer alone (the small one switched off) must not absorb a new person standing
+    // a body-width away from a target the detector missed for a while. The missed target was last
+    // seen many results ago, so the buffered passes do not consider it at all: a box near it is
+    // another person, not it moving.
+    TrackerConfig config;
+    config.smallBufferRatio = 0.0f;  // large buffer only
+    config.largeBufferRatio = 0.9f;
+    Tracker tracker(config);
+    // Two people stand side by side, 80 px apart, boxes 60 px wide.
+    for (int frame = 0; frame < 12; ++frame) {
+        Detection d[2] = {box(300.0f, 400.0f, 60.0f, 180.0f, 0.9f), box(380.0f, 400.0f, 60.0f, 180.0f, 0.9f)};
+        tracker.update(d, 2, frame * 16 * kMs, nullptr);
+    }
+    TrackView left;
+    CHECK(viewNear(tracker, 11 * 16 * kMs, 300.0f, 400.0f, &left));
+    const int leftId = left.id;
+
+    // The left person is now missed for several frames while only the right one is detected.
+    for (int frame = 12; frame < 18; ++frame) {
+        Detection right = box(380.0f, 400.0f, 60.0f, 180.0f, 0.9f);
+        tracker.update(&right, 1, frame * 16 * kMs, nullptr);
+    }
+    // A new person appears a body-width away from the missed one.
+    Detection fresh[2] = {box(380.0f, 400.0f, 60.0f, 180.0f, 0.9f), box(236.0f, 400.0f, 60.0f, 180.0f, 0.9f)};
+    tracker.update(fresh, 2, 18 * 16 * kMs, nullptr);
+    TrackView near;
+    CHECK(viewNear(tracker, 18 * 16 * kMs, 236.0f, 400.0f, &near));
+    CHECK(near.id != leftId);
 }
 
 TEST(tracker_does_not_slide_onto_a_neighbour_when_its_own_box_is_missed) {
