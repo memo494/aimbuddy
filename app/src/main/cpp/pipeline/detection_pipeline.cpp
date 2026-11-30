@@ -94,6 +94,7 @@ bool DetectionPipeline::loadModel(const std::string& paramPath, const std::strin
     tfliteModelPath_.clear();
     tfliteProfile_ = ModelProfile();
     profile_ = detector_.profile();
+    updateOwnCharacterSuppression();
     if (!detectsByColour()) {
         capture_.setModelSize(detector_.inputSize());
     }
@@ -117,6 +118,7 @@ bool DetectionPipeline::loadTFLiteModel(const std::string& modelPath, const Mode
     tfliteProfile_ = profile;
     tfliteDetector_ = std::move(candidate);
     profile_ = tfliteDetector_->profile();
+    updateOwnCharacterSuppression();
     if (!detectsByColour()) {
         capture_.setModelSize(tfliteDetector_->inputSize());
     }
@@ -233,6 +235,7 @@ void DetectionPipeline::setColourDetection(bool on) {
         profile_ = detector_.profile();
         capture_.setModelSize(detector_.inputSize());
     }
+    updateOwnCharacterSuppression();
 }
 
 void DetectionPipeline::setColourTarget(const ColourTarget& target) {
@@ -709,6 +712,26 @@ void DetectionPipeline::run() {
         }
 
         const int64_t arrivedNs = steadyNowNs();
+        // The player's own character stands low centre on the screen; a model without an ignore
+        // class reports it as an enemy, and the aim would lock onto it. Detections in that place
+        // never reach the tracker, so a track never forms there — and the moment a real enemy
+        // walks out of the place its detections reach the tracker and it confirms normally.
+        // Skipped when the screen size is not known yet: with no fractions, nothing is suppressed.
+        if (ignoreOwnCharacter_.load(std::memory_order_relaxed) && suppressOwnCharacter_) {
+            const CaptureGeometry geometry = capture_.geometry();
+            if (geometry.isValid()) {
+                int kept = 0;
+                for (int i = 0; i < batch.count; ++i) {
+                    const Detection& detection = batch.detections[i];
+                    if (!isOwnCharacter(detection, profile_.roleOf(detection.classId),
+                                        static_cast<float>(geometry.screenWidth),
+                                        static_cast<float>(geometry.screenHeight))) {
+                        batch.detections[kept++] = detection;
+                    }
+                }
+                batch.count = kept;
+            }
+        }
         tracker_.update(batch.detections, batch.count, batch.captureNs, &batch.scanned, arrivedNs);
         if (observer_) {
             observer_(batch);

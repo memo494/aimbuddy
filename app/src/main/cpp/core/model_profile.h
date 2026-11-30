@@ -52,6 +52,19 @@ struct ModelProfile {
         return false;
     }
 
+    /// True when the model declares an ignore class of its own (teammates, the player's own
+    /// character): the model itself keeps them out of the aim, so the screen-position rule for
+    /// the player's own character must not run on top of it. Only declared classes count — the
+    /// slots past the description are ignore by default, which must not read as a real class.
+    bool hasIgnoreClass() const {
+        for (int i = 0; i < declaredClassCount && i < kMaxModelClasses; ++i) {
+            if (roles[i] == ClassRole::kIgnore) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     /**
      * Roles to assume when no description is saved: one class is the enemy body; two classes are
      * body then head (the layout the training scripts produce); anything further is ignored.

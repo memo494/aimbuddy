@@ -5,7 +5,8 @@
 //  - how closely the aim follows targets that strafe, run and stop, on phones that detect 60, 30 and 15 times a second;
 //  - how the aim copes with targets that go behind cover, show only in part, or are seen in some frames only.
 //  - how quickly the trigger bot fires once the aim is on a target, and how cleanly it lets go when the target is lost.
-// Build and run: sh app/src/test/native/bench/run.sh [runs], or with "camera", "follow", "cover" or "trigger" for one simulation only.
+//  - how the aim copes with a target glued to the player's own place (self-exclusion), while a second target crosses above it.
+// Build and run: sh app/src/test/native/bench/run.sh [runs], or with "camera", "follow", "cover", "trigger" or "self" for one simulation only.
 // The timings are for this machine's processor, not a phone's, and the simulation is not a real game.
 #include <algorithm>
 #include <chrono>
@@ -22,6 +23,7 @@
 #include "core/detection_decoder.h"
 #include "core/fingerprint.h"
 #include "core/global_motion.h"
+#include "core/self_zone.h"
 #include "core/touch_mux.h"
 #include "core/tracker.h"
 #include "simulated_game.h"
@@ -535,6 +537,113 @@ void benchMovingTargets() {
     }
 }
 
+/// A target strafing left and right above the self zone, so it is never in it: its head is at
+/// y 400, its body centre at y 472 — 0.44 of the 1080 px screen, above the zone's top of 0.52.
+simulation::SimulatedGame::Path crossingAboveZone() {
+    return [](float t, float* x, float* y) {
+        *x = 1200.0f + 350.0f * std::sin(6.283185f * 0.25f * t);
+        *y = 400.0f;
+    };
+}
+
+/// How the aim did with the player's own character on screen: the share of the time the lock
+/// was on the player, and the share it was on the real target crossing above the zone.
+struct SelfScore {
+    double selfLockShare = 0.0;
+    double targetLockShare = 0.0;
+};
+
+/// Runs one case of a target crossing above the zone while the player's own character stands
+/// glued to the low centre of the screen, with the zone filter off (before) or on (after).
+SelfScore runSelfCase(bool filterOn, const simulation::SimulatedGame::Truth& phoneTruth) {
+    SelfScore total;
+    for (const uint32_t seed : kSeeds) {
+        simulation::SimulatedGame::Truth truth = phoneTruth;
+        simulation::FalseBox self;
+        self.fixedToScreen = true;
+        self.x = 1200.0f;   // the player's own character, low centre of the screen
+        self.y = 648.0f;
+        self.width = 120.0f;
+        self.height = 260.0f;
+        self.clipBottom = true;   // its body runs off the bottom of the scanned region
+        self.presence = 1.0f;
+        truth.falseBoxes = {self};
+        if (filterOn) {
+            // The pipeline's own-character filter, as run() applies it, for a model with no
+            // ignore class (the simulated game's one-body profile) on its 2400x1080 screen.
+            truth.filterDetections = [](std::vector<Detection>* detections) {
+                const ModelProfile profile = ModelProfile::defaultsFor(1);
+                int kept = 0;
+                for (size_t i = 0; i < detections->size(); ++i) {
+                    const Detection& d = (*detections)[i];
+                    if (!isOwnCharacter(d, profile.roleOf(d.classId), 2400.0f, 1080.0f)) {
+                        (*detections)[kept++] = d;
+                    }
+                }
+                detections->resize(kept);
+            };
+        }
+        simulation::SimulatedGame game(truth, simulation::baseSettings(), crossingAboveZone(), seed);
+        int samples = 0;
+        int selfLocked = 0;
+        int targetLocked = 0;
+        game.run(kFollowRunS, [&](float t, float, float) {
+            if (t < kFollowFromS) {
+                return;
+            }
+            ++samples;
+            const int64_t nowNs = simulation::SimulatedGame::clockAt(t);
+            TrackView views[kMaxTracks];
+            const int count = game.tracker().snapshot(nowNs, views, kMaxTracks);
+            const int locked = game.controller().lockedTrackId();
+            for (int i = 0; i < count; ++i) {
+                if (views[i].id != locked) {
+                    continue;
+                }
+                // Near the self place and the self's size (120x260): the crossing target's box
+                // is 60x180, and once the aim has centred on it its centre sits 36 px from the
+                // self place — near in position, but not in size.
+                if (std::hypot(views[i].centerX - 1200.0f, views[i].centerY - 648.0f) <= 100.0f &&
+                    views[i].height >= 220.0f) {
+                    ++selfLocked;
+                } else {
+                    ++targetLocked;
+                }
+            }
+        });
+        total.selfLockShare += static_cast<double>(selfLocked) / samples;
+        total.targetLockShare += static_cast<double>(targetLocked) / samples;
+    }
+    const double seeds = static_cast<double>(std::size(kSeeds));
+    total.selfLockShare /= seeds;
+    total.targetLockShare /= seeds;
+    return total;
+}
+
+/// The aim with the player's own character on screen, on phones that detect at three rates:
+/// without the zone filter the lock sits on the player, with it the player is never locked
+/// and the crossing target is.
+void benchSelf() {
+    struct Phone {
+        const char* name;
+        simulation::SimulatedGame::Truth truth;
+    };
+    const Phone phones[] = {
+        {"60/s, 20 ms", phoneDetecting(16, 20, 2.0f)},
+        {"30/s, 40 ms", phoneDetecting(33, 40, 2.5f)},
+        {"15/s, 70 ms", phoneDetecting(66, 70, 3.0f)},
+    };
+    std::printf("\n| filter | detections | lock on the player | lock on the target |\\n");
+    std::printf("| --- | --- | ---: | ---: |\\n");
+    for (const bool filterOn : {false, true}) {
+        for (const Phone& phone : phones) {
+            const SelfScore score = runSelfCase(filterOn, phone.truth);
+            std::printf("| %-6s | %-11s | %5.1f%% | %5.1f%% |\\n", filterOn ? "on" : "off", phone.name,
+                        100.0 * score.selfLockShare, 100.0 * score.targetLockShare);
+        }
+    }
+}
+
 /// Hidden for `hiddenS` out of every `periodS` from `firstS` on: a target running past pillars, or ducking behind a wall.
 std::function<bool(float)> hiddenEvery(float periodS, float hiddenS, float firstS) {
     return [=](float t) { return t < firstS || std::fmod(t - firstS, periodS) >= hiddenS; };
@@ -776,7 +885,7 @@ void benchTrigger() {
 }  // namespace
 
 /// Runs the step timings, then the simulated cameras, the moving targets and the targets behind cover. With "camera",
-/// "follow", "cover" or "trigger" only that simulation runs.
+/// "follow", "cover", "trigger" or "self" only that simulation runs.
 int main(int argc, char** argv) {
     if (argc > 1 && std::string(argv[1]) == "camera") {
         benchUnknownCamera();
@@ -794,6 +903,10 @@ int main(int argc, char** argv) {
         benchTrigger();
         return 0;
     }
+    if (argc > 1 && std::string(argv[1]) == "self") {
+        benchSelf();
+        return 0;
+    }
     const int runs = argc > 1 ? std::atoi(argv[1]) : 200;
     std::printf("| step | median (us) | 95th percentile (us) | runs |\n| --- | ---: | ---: | ---: |\n");
     benchColourFinder(runs);
@@ -807,5 +920,6 @@ int main(int argc, char** argv) {
     benchMovingTargets();
     benchCover();
     benchTrigger();
+    benchSelf();
     return 0;
 }

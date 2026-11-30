@@ -169,6 +169,8 @@
     <string name="s_colour_tolerance">Допуск цвета</string>
     <string name="s_colour_smallest">Наименьшая цель</string>
     <string name="s_zone">Область обнаружения</string>
+    <string name="s_ignore_own">Не замечать своего персонажа</string>
+    <string name="s_ignore_own_subtitle">Только для моделей без собственного класса игнорирования. AimBuddy General уже не замечает вас.</string>
     <string name="s_aim_at">Целиться в</string>
     <string name="s_head">Голова</string>
     <string name="s_chest">Грудь</string>

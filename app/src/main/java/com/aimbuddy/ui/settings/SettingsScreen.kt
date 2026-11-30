@@ -327,6 +327,7 @@ private fun DetectionGroup(settings: SettingsView, actions: SettingsActions) {
                 onValueChange = { actions.set("detectionZoneRadius", it.roundToInt().toString()) },
             )
         }
+        toggleRow("ignoreOwnCharacter", R.string.s_ignore_own, true, settings, actions, subtitle = R.string.s_ignore_own_subtitle)
     }
 }
 

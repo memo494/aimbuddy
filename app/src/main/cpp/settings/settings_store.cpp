@@ -43,6 +43,7 @@ void visitFields(Settings_& s, Visitor&& visit) {
     visit("showAimReach", s.showAimReach);
     visit("confidence", s.confidence);
     visit("detectionZoneRadius", s.detectionZoneRadius);
+    visit("ignoreOwnCharacter", s.ignoreOwnCharacter);
     visit("detector", s.detector);
     visit("colourLearned", s.colourLearned);
     visit("colourHue", s.colourHue);

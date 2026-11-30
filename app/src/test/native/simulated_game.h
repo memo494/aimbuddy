@@ -24,6 +24,7 @@ struct FalseBox {
     float y = 0.0f;
     float width = 80.0f;
     float height = 120.0f;
+    bool clipBottom = false;      ///< True: the box runs off the bottom of the scanned region, like the player's own body does.
     float presence = 0.9f;        ///< Share of the frames in which the detector reports it.
     float scoreLow = 0.55f;       ///< Its confidence is drawn evenly between these two.
     float scoreHigh = 0.90f;
@@ -73,6 +74,7 @@ public:
         // What a real match adds. All of it is off unless set, so the tests above are not touched.
         std::function<void(float, float*, float*)> playerTurn{};  ///< The player's own turning: how fast the scene slides, in px/s, at a time in seconds.
         std::vector<FalseBox> falseBoxes{};                       ///< Boxes the detector reports that are not the target.
+        std::function<void(std::vector<Detection>*)> filterDetections{};   ///< Detections are passed through this before they reach the tracker, when set: the pipeline's own-character filter lives here, so a simulated game can judge the same rule the app applies.
         float strayRate = 0.0f;                                  ///< Chance, per frame, of one more false box that appears in that frame only.
         int cameraPeriodMs = 0;                                  ///< Time between measurements of the scene's slide on their own; 0 measures it with the detector's frames.
         int cameraLatencyMs = 8;                                 ///< From such a frame to its measurement being ready.
@@ -360,7 +362,7 @@ private:
             }
             const float centerX = (box.fixedToScreen ? box.x : box.x + cameraX_) + static_cast<float>(random_.gaussian(truth_.noisePx));
             const float centerY = (box.fixedToScreen ? box.y : box.y + cameraY_) + static_cast<float>(random_.gaussian(truth_.noisePx));
-            frame->detections.push_back(makeFalseDetection(centerX, centerY, box.width, box.height, box.scoreLow, box.scoreHigh));
+            frame->detections.push_back(makeFalseDetection(box, centerX, centerY));
         }
         if (truth_.strayRate > 0.0f && random_.uniform() < truth_.strayRate) {
             const float centerX = kCrosshairX + static_cast<float>(random_.uniform() * 500.0 - 250.0);
@@ -378,6 +380,14 @@ private:
         detection.width = width;
         detection.height = height;
         detection.score = scoreLow + static_cast<float>(random_.uniform()) * (scoreHigh - scoreLow);
+        return detection;
+    }
+
+    Detection makeFalseDetection(const FalseBox& box, float centerX, float centerY) {
+        Detection detection = makeFalseDetection(centerX, centerY, box.width, box.height, box.scoreLow, box.scoreHigh);
+        if (box.clipBottom) {
+            detection.clipFlags = static_cast<uint8_t>(detection.clipFlags | kClipBottom);
+        }
         return detection;
     }
 
@@ -404,7 +414,7 @@ private:
 
     void deliverDetections(int64_t nowNs) {
         while (!queue_.empty() && queue_.front().deliverNs <= nowNs) {
-            const PendingFrame pd = std::move(queue_.front());
+            PendingFrame pd = std::move(queue_.front());
             queue_.erase(queue_.begin());
             // The pipeline records how the scene slid since the previous frame before it tracks
             // (unless the camera is measured on frames of its own).
@@ -416,6 +426,9 @@ private:
             lastCaptureNs_ = pd.captureNs;
             lastCameraX_ = pd.cameraX;
             lastCameraY_ = pd.cameraY;
+            if (truth_.filterDetections) {
+                truth_.filterDetections(&pd.detections);
+            }
             tracker_.update(pd.detections.data(), static_cast<int>(pd.detections.size()), pd.captureNs, nullptr, nowNs);
         }
     }

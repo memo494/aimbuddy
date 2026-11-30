@@ -39,6 +39,7 @@ struct Settings {
     // --- Detection ---
     float confidence = 0.5f;              ///< Lowest detector confidence that starts a target.
     float detectionZoneRadius = 200.0f;   ///< Pixels around the crosshair the detector looks at.
+    bool ignoreOwnCharacter = true;       ///< Leave out detections where the player's own character stands (low centre of the screen). Only for models without an ignore class of their own; AimBuddy General already ignores the player itself.
     int detector = 0;                     ///< What finds the targets: 0 the detection model, 1 a colour (experimental; needs no model). Read when the assist starts.
     bool colourLearned = false;           ///< A colour to look for has been learned, so the colour detector has something to find.
     float colourHue = 0.0f;               ///< The colour's hue in degrees, 0 to 360.

@@ -19,6 +19,7 @@
 #include "../core/global_motion.h"
 #include "../core/model_profile.h"
 #include "../core/response_window.h"
+#include "../core/self_zone.h"
 #include "../core/tracker.h"
 #include "../detector/litert_gpu_detector.h"
 #include "../detector/tflite_detector.h"
@@ -125,6 +126,11 @@ public:
     /// The player's "minimum confidence" setting; retunes the detector and the tracker. Thread safe.
     void setConfidenceThreshold(float threshold) { confidence_.store(threshold, std::memory_order_relaxed); }
 
+    /// The player's "ignore your own character" setting; leaves out detections where the player's
+    /// own character stands. Thread safe. It only takes effect for models without an ignore class
+    /// of their own (see suppressOwnCharacter_).
+    void setIgnoreOwnCharacter(bool on) { ignoreOwnCharacter_.store(on, std::memory_order_relaxed); }
+
     /// The most detections a second to run, for when the phone is getting hot. Zero or less lifts the limit. Thread safe.
     /// The camera is looked at no more often than that either.
     void setMaxRate(float perSecond) {
@@ -166,6 +172,10 @@ public:
 private:
     void run();
     void applyConfidenceIfChanged(float& applied);
+    /// Works out, from the loaded model's classes, whether the screen-position rule for the
+    /// player's own character applies: only when the model has no ignore class of its own.
+    /// Called whenever the profile changes, while stopped.
+    void updateOwnCharacterSuppression() { suppressOwnCharacter_ = !profile_.hasIgnoreClass(); }
     /// Times the LiteRT CompiledModel detector against the TFLite CPU
     /// detector on a probe picture and picks the winner by the same rule as
     /// the NCNN backend choice: only if clearly faster and giving the same
@@ -221,6 +231,11 @@ private:
     std::thread worker_;
     std::atomic<bool> running_{false};
     std::atomic<float> confidence_{0.5f};
+    std::atomic<bool> ignoreOwnCharacter_{true};
+    /// The loaded model has no ignore class, so detections where the player's own character
+    /// stands are left out before they reach the tracker. Set when the profile changes, while
+    /// stopped; read on the pipeline thread.
+    bool suppressOwnCharacter_ = false;
 #ifdef AIMBUDDY_DEBUG_HOOKS
     struct SyntheticScene {
         int64_t sceneNs = 0;
