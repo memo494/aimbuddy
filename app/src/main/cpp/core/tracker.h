@@ -2,6 +2,7 @@
 #define AIMBUDDY_CORE_TRACKER_H
 
 #include <array>
+#include <atomic>
 #include <cstdint>
 #include <mutex>
 
@@ -214,6 +215,12 @@ public:
     /// Forgets every target.
     void reset();
 
+    /// How many confirmed targets were forgotten after coasting, and how many of those came back
+    /// and were recognised again, since the tracker started (or was reset). A lock that is lost
+    /// and never comes back is the number this phase makes visible in the diagnostics readout.
+    uint64_t lockLost() const { return lockLost_.load(std::memory_order_relaxed); }
+    uint64_t lockReacquired() const { return lockReacquired_.load(std::memory_order_relaxed); }
+
 private:
     struct Track {
         int id = 0;
@@ -323,6 +330,8 @@ private:
     std::array<LostTrack, kMaxTracks> lost_{};
     int lostCount_ = 0;
     int nextId_ = 1;
+    std::atomic<uint64_t> lockLost_{0};       ///< Confirmed targets forgotten after coasting.
+    std::atomic<uint64_t> lockReacquired_{0}; ///< Forgotten targets recognised again on return.
     bool hasArrival_ = false;
     int64_t latestArrivalNs_ = 0;   ///< When the newest result arrived.
     int64_t lastUpdateNs_ = 0;      ///< Capture time of the latest update (0 before the first).
