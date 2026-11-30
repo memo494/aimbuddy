@@ -590,10 +590,22 @@ void DetectionPipeline::recordStats(const DetectionBatch& batch, int64_t finishe
 
     if (finishedNs - lastLogNs_ >= kStatsLogIntervalNs) {
         const Stats snapshot = stats();
-        LOGI("Pipeline: %.1f detections/s, inference %.1f ms, frame age %.1f ms (copy %.1f ms, wait %.1f ms), %llu frames replaced, %s",
-             snapshot.detectionsPerSecond, snapshot.inferenceMs, snapshot.frameAgeMs,
-             snapshot.copyMs, snapshot.waitMs,
-             static_cast<unsigned long long>(snapshot.replacedFrames), snapshot.backend);
+        // The line is kept for the session-log export whether or not logcat shows it: release
+        // builds log errors only, so without the buffer there would be nothing to export.
+        char line[256];
+        std::snprintf(line, sizeof(line),
+                      "Pipeline: %.1f detections/s, inference %.1f ms, frame age %.1f ms (copy %.1f ms, wait %.1f ms), %llu frames replaced, %s",
+                      snapshot.detectionsPerSecond, snapshot.inferenceMs, snapshot.frameAgeMs,
+                      snapshot.copyMs, snapshot.waitMs,
+                      static_cast<unsigned long long>(snapshot.replacedFrames), snapshot.backend);
+        {
+            std::lock_guard<std::mutex> lock(sessionLogMutex_);
+            if (sessionLog_.size() >= kSessionLogLines) {
+                sessionLog_.pop_front();
+            }
+            sessionLog_.push_back(line);
+        }
+        LOGI("%s", line);
         float bestScore = 0.0f;
         for (int i = 0; i < batch.count; ++i) {
             bestScore = std::max(bestScore, batch.detections[i].score);
@@ -710,9 +722,35 @@ DetectionPipeline::Stats DetectionPipeline::stats() const {
     const int64_t lastNs = lastBatchNs_.load(std::memory_order_relaxed);
     const bool idle = lastNs > 0 && steadyNowNs() - lastNs > kIdleAfterNs;
     stats.detectionsPerSecond = idle ? 0.0f : detectionsPerSecond_.load(std::memory_order_relaxed);
+    stats.maxRatePerSecond = maxRate_.load(std::memory_order_relaxed);
     stats.replacedFrames = capture_.mailbox().overwrittenCount();
+    stats.lockLost = tracker_.lockLost();
+    stats.lockReacquired = tracker_.lockReacquired();
     stats.backend = backend_.load(std::memory_order_relaxed);
     return stats;
+}
+
+std::string DetectionPipeline::sessionLog() const {
+    const Stats snapshot = stats();
+    std::string text = "AimBuddy session log\n";
+    char limit[32];
+    if (snapshot.maxRatePerSecond > 0.0f) {
+        std::snprintf(limit, sizeof(limit), "at most %.0f detections/s", snapshot.maxRatePerSecond);
+    } else {
+        std::snprintf(limit, sizeof(limit), "none");
+    }
+    char header[256];
+    std::snprintf(header, sizeof(header), "backend: %s, detections/s: %.1f, locks lost: %llu (re-acquired: %llu), thermal limit: %s\n",
+                  snapshot.backend[0] == '\0' ? "none yet" : snapshot.backend, snapshot.detectionsPerSecond,
+                  static_cast<unsigned long long>(snapshot.lockLost),
+                  static_cast<unsigned long long>(snapshot.lockReacquired), limit);
+    text += header;
+    std::lock_guard<std::mutex> lock(sessionLogMutex_);
+    for (const std::string& line : sessionLog_) {
+        text += line;
+        text += '\n';
+    }
+    return text;
 }
 
 }  // namespace aimbuddy
