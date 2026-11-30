@@ -59,6 +59,10 @@ public:
     /// Copies the region out of `buffer` and publishes it. Returns false if the frame was skipped.
     bool ingest(AHardwareBuffer* buffer, int64_t imageTimestampNs);
 
+    /// How long the last region copy took, in milliseconds. The copy is the only work the
+    /// capture thread does per frame, so this is the capture stage's own cost in the frame's age.
+    float lastCopyMs() const { return lastCopyMs_.load(std::memory_order_relaxed); }
+
     LatestMailbox<RoiFrame>& mailbox() { return mailbox_; }
     const LatestMailbox<RoiFrame>& mailbox() const { return mailbox_; }
 
@@ -69,6 +73,7 @@ private:
     std::atomic<int> modelSize_{256};
     LatestMailbox<RoiFrame> mailbox_;
     FrameObserver observer_;
+    std::atomic<float> lastCopyMs_{0.0f};  ///< How long the last region copy took, milliseconds.
     bool loggedBadFormat_ = false;
 };
 

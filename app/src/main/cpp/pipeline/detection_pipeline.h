@@ -45,6 +45,8 @@ public:
     struct Stats {
         float inferenceMs = 0.0f;           ///< Time to preprocess, run the network and decode.
         float frameAgeMs = 0.0f;            ///< From the frame being on screen to its result being ready.
+        float copyMs = 0.0f;                ///< Time the capture thread spent copying the detector's region.
+        float waitMs = 0.0f;                ///< Time the pipeline thread spent waiting for the newest frame.
         float detectionsPerSecond = 0.0f;
         uint64_t replacedFrames = 0;        ///< Frames skipped because a newer one arrived first.
         const char* backend = "";
@@ -225,6 +227,9 @@ private:
 
     std::atomic<float> inferenceMs_{0.0f};
     std::atomic<float> frameAgeMs_{0.0f};
+    std::atomic<float> copyMs_{0.0f};
+    std::atomic<float> waitMs_{0.0f};
+    std::atomic<float> lastWaitMs_{0.0f};  ///< The last wait for the newest frame, milliseconds.
     std::atomic<float> detectionsPerSecond_{0.0f};
     std::atomic<const char*> backend_{""};
     std::atomic<int64_t> lastBatchNs_{0};   ///< When the newest result came; read by stats() from another thread.
