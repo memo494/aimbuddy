@@ -170,6 +170,14 @@ jobs:
           key: gradle-${{ runner.os }}-${{ hashFiles('**/*.gradle', '**/gradle-wrapper.properties') }}
           restore-keys: gradle-${{ runner.os }}-
 
+      # A release cannot be built from failing code: the same tests the
+      # debug-apk workflow runs on every change run here before assembling.
+      - name: Run the tests
+        run: |
+          chmod +x ./gradlew
+          ./gradlew --no-daemon testPrimaryDebugUnitTest
+          sh app/src/test/native/run.sh
+
       # The release keystore is mandatory. Android keys an installed app on
       # (applicationId, signing certificate), so every AimBuddy release has to be
       # signed with the SAME certificate, otherwise users get "package conflicts
