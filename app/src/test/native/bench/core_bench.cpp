@@ -761,15 +761,21 @@ void benchCover() {
 }
 
 /// How the trigger bot did on a target: how long after the aim first stayed on it the fire finger
-/// went down, how much of the firing happened while the aim was not on any target, and how long
-/// after the aim last left a target the fire finger lifted.
+/// went down, how many of the stays in the fire zone actually fired, how much of the firing
+/// happened while the aim was not on any target, and how long after the aim last left a target
+/// the fire finger lifted.
 struct TriggerScore {
     double timeToFireMs = -1.0;
+    double fireRate = 0.0;   ///< Share of stays in the fire zone lasting the hold time that fired.
     double falseFireShare = 0.0;
     double releaseMs = -1.0;
 };
 
-/// Runs one trigger case with each seed and averages what the fire finger did.
+/// Runs one trigger case with each seed and averages what the fire finger did. An episode is a
+/// stay in the fire zone (the crosshair inside the locked target's upper half): the fire rate
+/// says how many of the stays that lasted the hold time actually fired, which is the number the
+/// old point test could not see — a strafe the aim never holds within a couple of pixels of the
+/// head centre still spends whole stays on the chest.
 TriggerScore runTriggerCase(const simulation::SimulatedGame::Truth& truth, const simulation::SimulatedGame::Path& path) {
     TriggerScore total;
     double fireDelaySum = 0.0;
@@ -777,6 +783,9 @@ TriggerScore runTriggerCase(const simulation::SimulatedGame::Truth& truth, const
     double falseFire = 0.0;
     double releaseSum = 0.0;
     int releases = 0;
+    double episodes = 0.0;
+    double firedEpisodes = 0.0;
+    constexpr float kFireZoneHoldS = 0.05f;   // the trigger's hold time: a stay this long is due a fire
     for (const uint32_t seed : kSeeds) {
         simulation::AimSettings settings = simulation::baseSettings();
         settings.triggerEnabled = true;
@@ -786,58 +795,73 @@ TriggerScore runTriggerCase(const simulation::SimulatedGame::Truth& truth, const
         settings.triggerMaxHoldMs = 2000.0f;
         settings.triggerCooldownMs = 500.0f;
         simulation::SimulatedGame game(truth, settings, path, seed);
-        bool wasOnTarget = false;
+        bool wasInZone = false;
         bool wasFiring = false;
-        float episodeStartS = -1.0f;   // when the aim last came onto a target from off it
-        float lastOnTargetS = -1.0f;
+        float zoneStartS = -1.0f;   // when the crosshair last came into the fire zone from outside it
+        bool zoneFired = false;     // whether the fire finger went down during this stay in the zone
+        float lastInZoneS = -1.0f;
         double caseFalseFire = 0.0;
         int caseFiring = 0;
         game.run(kFollowRunS, [&](float t, float errorX, float errorY) {
             const AimTelemetry& telemetry = game.controller().telemetry();
-            const bool onTarget = telemetry.targetId >= 0 &&
-                                  std::hypot(telemetry.errorX, telemetry.errorY) <= telemetry.deadzone;
+            const bool inZone = telemetry.inFireZone;
             const bool firing = telemetry.firing;
-            if (onTarget) {
-                lastOnTargetS = t;
-                if (!wasOnTarget && !firing) {
-                    episodeStartS = t;   // the aim came onto a target from off it
+            if (inZone) {
+                lastInZoneS = t;
+                if (!wasInZone) {
+                    zoneStartS = t;   // the crosshair came into the fire zone from outside it
+                    // The finger may already be down from the previous stay (release grace):
+                    // this stay is being fired at from the start.
+                    zoneFired = firing;
                 }
-            } else {
-                episodeStartS = -1.0f;   // the hold restarts when the aim leaves, as in the controller
+            } else if (zoneStartS >= 0.0f) {
+                // The stay ended: it counts when it lasted the hold time, and as fired when the
+                // fire finger went down during it.
+                if (t - zoneStartS >= kFireZoneHoldS) {
+                    ++episodes;
+                    firedEpisodes += zoneFired ? 1.0 : 0.0;
+                }
+                zoneStartS = -1.0f;
             }
             if (firing) {
                 ++caseFiring;
-                // Firing while the aim is not on a target, past the release grace: firing at nothing.
-                if (!onTarget && lastOnTargetS >= 0.0f && t - lastOnTargetS > 0.15f) {
+                // Firing while the crosshair is not in the fire zone, past the release grace:
+                // firing at nothing.
+                if (!inZone && lastInZoneS >= 0.0f && t - lastInZoneS > 0.15f) {
                     ++caseFalseFire;
                 }
             }
-            if (firing && !wasFiring && episodeStartS >= 0.0f && t - episodeStartS <= 0.15f) {
-                // Only a fire the hold itself let through counts: a re-fire after the longest hold
-                // waits out the cooldown as well, and that is not the hold being measured.
-                fireDelaySum += (t - episodeStartS) * 1000.0;
-                ++fireDelays;
-                episodeStartS = -1.0f;
+            if (firing && !wasFiring && zoneStartS >= 0.0f) {
+                zoneFired = true;   // the fire finger went down during this stay in the zone
+                if (t - zoneStartS <= 0.15f) {
+                    // Only a fire the hold itself let through counts for the delay: a fire
+                    // long after the stay began is the aim settling, not the hold being measured.
+                    fireDelaySum += (t - zoneStartS) * 1000.0;
+                    ++fireDelays;
+                }
             }
-            // The fire lifted after the aim left the target: how long after the aim was last on it.
-            // A lift while the aim only just left it is the hold running its course, not the target
+            // The fire lifted after the crosshair left the fire zone: how long after it was last in it.
+            // A lift while the crosshair only just left it is the hold running its course, not the target
             // being lost, so only lifts after a real gap count.
-            if (!firing && wasFiring && !onTarget && lastOnTargetS >= 0.0f && t - lastOnTargetS >= 0.05f) {
-                releaseSum += (t - lastOnTargetS) * 1000.0;
+            if (!firing && wasFiring && !inZone && lastInZoneS >= 0.0f && t - lastInZoneS >= 0.05f) {
+                releaseSum += (t - lastInZoneS) * 1000.0;
                 ++releases;
             }
-            if (!firing && wasFiring) {
-                episodeStartS = -1.0f;   // the fire ended: a new episode must start fresh
-            }
-            wasOnTarget = onTarget;
+            wasInZone = inZone;
             wasFiring = firing;
             (void)errorX;
             (void)errorY;
         });
+        // A stay still open at the end of the run counts the same way.
+        if (zoneStartS >= 0.0f && kFollowRunS - zoneStartS >= kFireZoneHoldS) {
+            ++episodes;
+            firedEpisodes += zoneFired ? 1.0 : 0.0;
+        }
         falseFire += caseFiring > 0 ? caseFalseFire / caseFiring : 0.0;
     }
     const double seeds = static_cast<double>(std::size(kSeeds));
     total.timeToFireMs = fireDelays > 0 ? fireDelaySum / fireDelays : -1.0;
+    total.fireRate = episodes > 0 ? firedEpisodes / episodes : 0.0;
     total.falseFireShare = seeds > 0 ? falseFire / seeds : 0.0;
     total.releaseMs = releases > 0 ? releaseSum / releases : -1.0;
     return total;
@@ -865,8 +889,8 @@ void benchTrigger() {
         {"strafe 400 px/s, turns every 0.5 s", strafingLegs(400.0f, 0.5f), always},
         {"run 300 px/s, hidden 0.6 s every 1.6 s", running(300.0f), hiddenEvery(1.6f, 0.6f, 1.0f)},
     };
-    std::printf("\n| target | detections | time to fire | firing at nothing | fire lifts after losing the target |\n");
-    std::printf("| --- | --- | ---: | ---: | ---: |\n");
+    std::printf("\n| target | detections | time to fire | fire rate | firing at nothing | fire lifts after losing the target |\n");
+    std::printf("| --- | --- | ---: | ---: | ---: | ---: |\n");
     for (const Case& c : cases) {
         for (const Phone& phone : phones) {
             simulation::SimulatedGame::Truth truth = phone.truth;
@@ -876,8 +900,8 @@ void benchTrigger() {
             char release[24];
             std::snprintf(fire, sizeof(fire), score.timeToFireMs >= 0.0 ? "%.0f ms" : "-", score.timeToFireMs);
             std::snprintf(release, sizeof(release), score.releaseMs >= 0.0 ? "%.0f ms" : "-", score.releaseMs);
-            std::printf("| %-42s | %-11s | %10s | %10.1f%% | %13s |\n", c.name, phone.name, fire,
-                        100.0 * score.falseFireShare, release);
+            std::printf("| %-42s | %-11s | %10s | %8.0f%% | %10.1f%% | %13s |\n", c.name, phone.name, fire,
+                        100.0 * score.fireRate, 100.0 * score.falseFireShare, release);
         }
     }
 }
