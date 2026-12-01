@@ -63,6 +63,21 @@ public:
     void chooseBackend(const std::function<bool()>& shouldStop);
 
     /**
+     * Times the backend not currently in use, end to end on a grey probe picture (preprocess +
+     * network + decode -- the same quantity the pipeline's smoothed inference time measures), and,
+     * for the GPU, checks it still gives the CPU's answer. Returns the median milliseconds, or -1
+     * if the timing failed, the run was stopped, or the GPU disagreed (its net is cleared then, as
+     * chooseBackend() does, so the next re-time reloads it).
+     *
+     * This is the re-timing half of the backend gate: the pipeline calls it between frames, when
+     * nothing is locked, and flips the backend only when the challenger is clearly faster. It
+     * times only the challenger -- timing the incumbent too would double the ~1.5 s the pipeline
+     * thread spends with no detections -- and the incumbent's live smoothed inference time is the
+     * reference instead. Call it on the thread that runs detect().
+     */
+    float probeChallengerMs(const std::function<bool()>& shouldStop);
+
+    /**
      * Detects targets in one captured region.
      *
      * Fills `batch` with boxes in screen pixels, strongest first. Returns false if the model is
@@ -95,6 +110,14 @@ private:
     float medianLatencyMs(ncnn::Net& net, const std::function<bool()>& shouldStop);
     /// Runs one picture through both networks and says whether the GPU gave the CPU's answer (see outputsAgree).
     bool gpuAnswersLikeCpu();
+    /// Detects targets in one captured region with the given network; detect() is this on the active net.
+    bool detectOn(ncnn::Net& net, const RoiFrame& frame, DetectionBatch& batch);
+    /// Times one network end to end on the probe picture (preprocess + network + decode): the
+    /// median of the timed runs, or -1 if a run failed or the run was stopped.
+    float medianDetectMs(ncnn::Net& net, const RoiFrame& probe, const std::function<bool()>& shouldStop);
+    /// A flat grey picture at the network input size, framed as a capture, for timing a network
+    /// end to end the way a real frame is timed.
+    RoiFrame makeProbeFrame() const;
 
     ncnn::Net cpuNet_;
     ncnn::Net gpuNet_;

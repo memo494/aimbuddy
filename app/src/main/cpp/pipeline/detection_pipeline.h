@@ -16,6 +16,7 @@
 #include "../core/colour_blobs.h"
 #include "../core/detection_batch.h"
 #include "../core/frame_thinner.h"
+#include "../core/gate_policy.h"
 #include "../core/global_motion.h"
 #include "../core/model_profile.h"
 #include "../core/response_window.h"
@@ -184,6 +185,22 @@ private:
     /// The TFLite detector in use: the LiteRT GPU one when the gate picked
     /// it, else the CPU one.
     Detector* activeTfliteDetector();
+    /// Evaluates the gate policy after a batch and, when it says so, re-times
+    /// the backend in use on this thread, between frames. Pipeline thread only.
+    void maybeRetimeGate(int64_t nowNs);
+    /// Re-times the NCNN backend (CPU vs Vulkan) and flips it on a confirmed
+    /// margined win. Pipeline thread only.
+    void retimeNcnnBackend(int64_t nowNs);
+    /// Re-times the LiteRT backend (TFLite CPU vs LiteRT GPU) and flips it on
+    /// a confirmed margined win. Pipeline thread only.
+    void retimeTfliteBackend(int64_t nowNs);
+    /// Times one TFLite-family detector end to end on a probe picture: the
+    /// median of the timed runs, or -1 if a run failed or the pipeline stopped.
+    float medianTfliteDetectMs(Detector* detector, const RoiFrame& probe);
+    /// Whether the LiteRT detector still gives the TFLite CPU detector's
+    /// answer on the probe picture; the largest difference, as a share of the
+    /// range, in `error` when given.
+    bool tfliteOutputsAgree(const RoiFrame& probe, float* error);
     bool detectByColour(const RoiFrame& frame, DetectionBatch& batch);
     void learnColourFrom(const RoiFrame& frame);
     void measureCameraMotion(const RoiFrame& frame);
@@ -204,6 +221,9 @@ private:
     std::unique_ptr<LiteRtGpuDetector> litertGpuDetector_;
     bool useLitertGpu_ = false;
     bool litertGpuAttempted_ = false;
+    /// When the backend gate is re-timed, and when a re-timing flips it.
+    /// Pipeline thread only.
+    GatePolicy gatePolicy_;
     std::string tfliteModelPath_;
     ModelProfile tfliteProfile_;
     ModelProfile profile_;                ///< What the detections mean; the model's, or one body class for a colour. Fixed while running.
