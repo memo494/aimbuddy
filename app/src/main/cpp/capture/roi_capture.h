@@ -9,6 +9,7 @@
 #include <mutex>
 #include <vector>
 
+#include "../core/frame_clock.h"
 #include "../core/frame_mailbox.h"
 #include "../core/geometry.h"
 
@@ -75,6 +76,9 @@ private:
     FrameObserver observer_;
     std::atomic<float> lastCopyMs_{0.0f};  ///< How long the last region copy took, milliseconds.
     bool loggedBadFormat_ = false;
+    FrameClock frameClock_;                 ///< Puts frame timestamps on the steady clock; capture thread only.
+    bool loggedFrameClock_ = false;         ///< The first frame's raw stamp and both clocks were logged.
+    FrameClock::Source loggedSource_ = FrameClock::Source::Unknown;
 };
 
 }  // namespace aimbuddy

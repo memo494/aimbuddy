@@ -9,8 +9,13 @@ namespace aimbuddy {
 
 namespace {
 
-/// Image timestamps older than this are ignored and the arrival time is used instead.
-constexpr int64_t kMaxPlausibleFrameAgeNs = 500'000'000;
+const char* sourceName(FrameClock::Source source) {
+    switch (source) {
+        case FrameClock::Source::Monotonic: return "CLOCK_MONOTONIC";
+        case FrameClock::Source::Boottime: return "CLOCK_BOOTTIME";
+        default: return "undecided";
+    }
+}
 
 int64_t steadyNowNs() {
     return std::chrono::duration_cast<std::chrono::nanoseconds>(
@@ -23,6 +28,10 @@ int64_t steadyNowNs() {
 void RoiCapture::configure(const CaptureGeometry& geometry) {
     std::lock_guard<std::mutex> lock(geometryMutex_);
     geometry_ = geometry;
+    // A new session may come from a different source; its clock is decided afresh.
+    frameClock_.reset();
+    loggedFrameClock_ = false;
+    loggedSource_ = FrameClock::Source::Unknown;
 }
 
 void RoiCapture::setScreenSize(int width, int height) {
@@ -42,6 +51,10 @@ RoiRect RoiCapture::currentRoi() const {
 }
 
 bool RoiCapture::ingest(AHardwareBuffer* buffer, int64_t imageTimestampNs) {
+    // Read before the lock and the copy, so a frame whose stamp cannot be used gets the time it arrived.
+    const FrameClock::Now arrival = FrameClock::readNow();
+    const int64_t arrivalNs = arrival.monotonicNs > 0 ? arrival.monotonicNs : steadyNowNs();
+
     AHardwareBuffer_Desc desc;
     AHardwareBuffer_describe(buffer, &desc);
     if (desc.format != AHARDWAREBUFFER_FORMAT_R8G8B8A8_UNORM) {
@@ -89,12 +102,21 @@ bool RoiCapture::ingest(AHardwareBuffer* buffer, int64_t imageTimestampNs) {
                       std::memory_order_relaxed);
     AHardwareBuffer_unlock(buffer, nullptr);
 
-    const int64_t now = steadyNowNs();
-    const bool timestampUsable = imageTimestampNs > 0 && imageTimestampNs <= now &&
-                                 now - imageTimestampNs < kMaxPlausibleFrameAgeNs;
+    if (!loggedFrameClock_) {
+        LOGI("Frame clock: raw stamp %lld, CLOCK_MONOTONIC %lld, CLOCK_BOOTTIME %lld (ns)",
+             static_cast<long long>(imageTimestampNs), static_cast<long long>(arrival.monotonicNs),
+             static_cast<long long>(arrival.boottimeNs));
+        loggedFrameClock_ = true;
+    }
+    // Out-of-order frames are not clamped here: the pipeline already skips a frame stamped no later than the last.
+    const int64_t captureNs = frameClock_.toMonotonic(imageTimestampNs, arrival, arrivalNs);
+    if (frameClock_.source() != loggedSource_) {
+        LOGI("Frame timestamps are on %s", sourceName(frameClock_.source()));
+        loggedSource_ = frameClock_.source();
+    }
     frame.roi = roi;
     frame.geometry = geometry;
-    frame.captureTimeNs = timestampUsable ? imageTimestampNs : now;
+    frame.captureTimeNs = captureNs;
     mailbox_.publish();
     // The detector starts on the frame now, and what the observer does with it (the camera look, which can take
     // several milliseconds) runs alongside, not in front. The slot is not written again before this thread asks for
