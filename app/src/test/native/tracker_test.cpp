@@ -123,6 +123,60 @@ TEST(tracker_keeps_a_steady_box_through_dropouts_and_jitter) {
     CHECK(std::sqrt(outputHeightSquared / measured) < 0.6 * std::sqrt(rawHeightSquared / measured));
 }
 
+TEST(tracker_delay_kalman_beats_the_linear_cap_at_8_per_second_124_ms) {
+    // A target zig-zagging at 400 px/s, seen 8 times a second with each result 124 ms old — the
+    // phone's regime. The aim looks 174 ms ahead (age + 50 ms camera delay): past the linear
+    // projection's 150 ms cap, where the delay filter's longer horizon and turn handling earn
+    // their keep. The same detections feed two trackers, one with the filter and one without.
+    const auto zigzagX = [](double t) {
+        const double period = 0.5, speed = 400.0;
+        const double k = std::floor(t / period);
+        const double tau = t - k * period;
+        const double dir = (static_cast<long>(k) % 2 == 0) ? 1.0 : -1.0;
+        const double base = (static_cast<long>(k) % 2 == 0) ? 0.0 : speed * period;
+        return static_cast<float>(500.0 + base + dir * speed * tau);
+    };
+    struct Noisy {
+        Detection detection;
+        int64_t captureNs;
+    };
+    std::vector<Noisy> stream;
+    testing::Random random(7);
+    for (int frame = 0; frame < 80; ++frame) {
+        const double t = frame * 0.125;
+        stream.push_back({box(zigzagX(t) + static_cast<float>(random.gaussian(2.0)),
+                              300.0f + static_cast<float>(random.gaussian(2.0)), 60.0f, 180.0f, 0.85f),
+                          static_cast<int64_t>(t * 1e9)});
+    }
+    const auto meanError = [&](bool delayKalman) {
+        Tracker tracker;
+        TrackerConfig config;
+        config.delayKalmanEnabled = delayKalman;
+        tracker.setConfig(config);
+        double sum = 0.0;
+        int samples = 0;
+        for (int frame = 0; frame < static_cast<int>(stream.size()); ++frame) {
+            Noisy& noisy = stream[static_cast<size_t>(frame)];
+            tracker.update(&noisy.detection, 1, noisy.captureNs, nullptr, noisy.captureNs + 124 * kMs);
+            if (frame > 8) {
+                const int64_t atNs = noisy.captureNs + 174 * kMs;
+                TrackView view;
+                if (viewNear(tracker, atNs, zigzagX(frame * 0.125 + 0.174), 300.0f, &view)) {
+                    sum += std::fabs(view.centerX - zigzagX(frame * 0.125 + 0.174));
+                    ++samples;
+                }
+            }
+        }
+        CHECK(samples > 60);
+        return sum / samples;
+    };
+    const double without = meanError(false);
+    const double with = meanError(true);
+    std::printf("    8/s + 124 ms zig-zag: linear %.1f px, delay Kalman %.1f px\n", without, with);
+    CHECK(with < without);
+    CHECK(with < 52.0);
+}
+
 TEST(tracker_predicts_a_moving_target_to_the_display_time) {
     Tracker tracker;
     testing::Random random(11);
