@@ -124,6 +124,7 @@ struct AimTelemetry {
     float deadSlidePx = 0.0f;   ///< ...and how far the scene had slid along it.
     int giveUps = 0;            ///< Times a target was given up on because it did not come closer however the camera turned.
     bool firing = false;        ///< The trigger bot's fire finger is down.
+    bool inFireZone = false;    ///< The crosshair is inside the locked target's upper half (head + chest): the trigger's fire zone.
 };
 
 /**
@@ -228,6 +229,20 @@ private:
         float movingShare = 0.0f;  ///< 0 for a target standing still, 1 for one clearly running.
         float deadzone = 0.0f;     ///< Errors smaller than this are left alone.
         bool onTarget() const { return distance <= deadzone; }
+
+        /// True when the crosshair is inside the body's upper half (head + chest): the fire
+        /// zone. The aim point itself stays the head — only the fire gate widens, so the
+        /// trigger no longer needs the crosshair within a couple of pixels of one point.
+        bool inFireZone(float crosshairX, float crosshairY) const {
+            if (body == nullptr) {
+                return false;
+            }
+            const float left = body->centerX - 0.5f * body->width;
+            const float right = body->centerX + 0.5f * body->width;
+            const float top = body->centerY - 0.5f * body->height;
+            const float middle = body->centerY;   // top + half the height
+            return crosshairX >= left && crosshairX <= right && crosshairY >= top && crosshairY <= middle;
+        }
     };
 
     /// How far to slide the finger this step, in display pixels.

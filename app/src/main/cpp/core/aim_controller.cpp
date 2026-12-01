@@ -111,10 +111,11 @@ constexpr float kLandedBoxFraction = 0.06f;
 constexpr float kRetryFirstS = 0.25f;
 constexpr float kRetryLongestS = 4.0f;
 
-/// Trigger bot: no fire while the player is steering this hard themselves (0 to 1), and how far past
-/// the dead zone the aim may wander while firing before the finger lifts (a multiple of it).
+/// Trigger bot: no fire while the player is steering this hard themselves (0 to 1). The old
+/// release band (twice the dead zone around the head centre) is gone: the fire zone — the
+/// body's upper half — already covers it, so the finger now holds while the crosshair is on
+/// the person and lifts after the release grace once it leaves.
 constexpr float kTriggerSteeringMax = 0.5f;
-constexpr float kTriggerReleaseDeadzoneShare = 2.0f;
 
 /// The gap between taps is never shorter than this, so a tap interval below the tap length cannot
 /// ask for a second tap before the first has lifted.
@@ -455,11 +456,12 @@ TriggerAction AimController::continueTrigger(int64_t nowNs, bool aimGood) {
 
 /// What to do with the fire finger this step.
 ///
-/// The fire only starts after the aim has stayed on a locked target without a break for the hold
-/// time, and never while the player is steering hard themselves. While firing, the finger stays
-/// down while the aim is inside twice the dead zone; past that, or when the target is lost, it
-/// holds for the release grace (muzzle flash blinds the detector while firing) and then lifts.
-/// A lock that moves to another target ends the fire for the old one at once.
+/// The fire only starts after the crosshair has stayed inside the locked target's upper half
+/// (head + chest) without a break for the hold time, and never while the player is steering hard
+/// themselves. While firing, the finger stays down while the crosshair is in that zone; past
+/// that, or when the target is lost, it holds for the release grace (muzzle flash blinds the
+/// detector while firing) and then lifts. A lock that moves to another target ends the fire for
+/// the old one at once.
 TriggerAction AimController::updateTrigger(int64_t nowNs, const Pursuit* pursuit, const PlayerInput& player,
                                            bool releaseNow) {
     if (!settings_.triggerEnabled || releaseNow) {
@@ -471,10 +473,11 @@ TriggerAction AimController::updateTrigger(int64_t nowNs, const Pursuit* pursuit
         return TriggerAction::kNone;
     }
     const bool steeringOk = player.steering <= kTriggerSteeringMax;
-    const bool onTarget = pursuit != nullptr && pursuit->onTarget() && steeringOk;
-    const bool insideReleaseBand = pursuit != nullptr && pursuit->distance <= kTriggerReleaseDeadzoneShare * pursuit->deadzone &&
-                                   steeringOk;
-    const bool good = triggerActive_ ? insideReleaseBand : onTarget;
+    // The fire gate is the body's upper half, not the head centre: the crosshair only has to be
+    // on the person, not within a couple of pixels of one point. The aim point itself is
+    // untouched — the finger still steers to the head.
+    const bool inFireZone = pursuit != nullptr && pursuit->inFireZone(crosshairX_, crosshairY_) && steeringOk;
+    const bool good = inFireZone;
     if (good) {
         triggerLastGoodNs_ = nowNs;
     }
@@ -497,7 +500,7 @@ TriggerAction AimController::updateTrigger(int64_t nowNs, const Pursuit* pursuit
         }
         return continueTrigger(nowNs, good);
     }
-    if (!onTarget) {
+    if (!inFireZone) {
         triggerOnTargetSinceNs_ = 0;
         return TriggerAction::kNone;
     }
@@ -522,6 +525,7 @@ void AimController::attachTrigger(AimOutput* out, int64_t nowNs, const Pursuit* 
         out->fireY = settings_.fireY;
     }
     telemetry_.firing = triggerDown_;
+    telemetry_.inFireZone = pursuit != nullptr && pursuit->inFireZone(crosshairX_, crosshairY_);
 }
 
 void AimController::rankTargets(const TrackView* views, int count, const ModelProfile& profile, Candidate* best,

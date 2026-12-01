@@ -860,11 +860,14 @@ TEST(aim_does_not_run_away_when_the_camera_cannot_be_watched_and_its_gain_is_wro
 namespace {
 
 /// A confirmed target sitting exactly on the crosshair, with the trigger switched on. The aim
-/// finger never needs to move, so what the steps give back is only the trigger's doing.
+/// finger never needs to move, so what the steps give back is only the trigger's doing. The
+/// crosshair is on the head point (the default aim zone), well inside the fire zone — not on
+/// the body's middle line, where the filtered box centre jitters a fraction of a pixel and the
+/// zone test would flicker.
 struct TriggerRig {
     explicit TriggerRig(int mode = 0, float holdMs = 50.0f) {
         settings = baseSettings();
-        settings.zone = AimZone::kCenter;
+        settings.zone = AimZone::kHead;
         settings.triggerEnabled = true;
         settings.triggerMode = mode;
         settings.triggerHoldMs = holdMs;
@@ -872,11 +875,11 @@ struct TriggerRig {
         settings.fireY = 900.0f;
         motion.setPrior({1.5f, 1.5f, 0.05f, false}, false);
         controller = std::make_unique<AimController>(settings, &motion);
-        controller->setCrosshair(1200.0f, 540.0f);
+        controller->setCrosshair(1200.0f, 468.0f);   // the head point of the box below: top 450 + 0.10 * 180
         for (int i = 0; i < 6; ++i) {
             Detection d;
             d.x = 1170.0f;
-            d.y = 450.0f;   // centre (1200, 540): exactly at the crosshair
+            d.y = 450.0f;   // box (1170, 450) to (1230, 630); head point (1200, 468) on the crosshair
             d.width = 60.0f;
             d.height = 180.0f;
             d.score = 0.9f;
@@ -1009,6 +1012,76 @@ TEST(trigger_never_fires_while_the_player_steers_hard) {
     CHECK(count.downs == 0);
     CHECK(count.ups == 0);
     CHECK(!rig.controller->isTriggerFiring());
+}
+
+TEST(trigger_fires_when_the_crosshair_is_on_the_chest_not_the_head) {
+    TriggerRig rig;
+    // The chest, 31 px below the head aim point: far outside the dead zone (7.2 px), so the old
+    // point test would never fire here — but inside the body's upper half.
+    rig.controller->setCrosshair(1200.0f, 499.0f);
+    const TriggerRig::Count count = rig.step(100, 26);
+    CHECK(count.downs == 1);
+    CHECK(count.ups == 0);
+    CHECK(count.firstDownMs >= 148 && count.firstDownMs <= 164);   // the 50 ms hold, on the 8 ms grid
+    CHECK(rig.controller->isTriggerFiring());
+    // The fire is on the chest, not on the aim point: the error is well outside the dead zone.
+    CHECK(std::hypot(rig.controller->telemetry().errorX, rig.controller->telemetry().errorY) >
+          rig.controller->telemetry().deadzone);
+}
+
+TEST(trigger_does_not_fire_when_the_crosshair_is_on_the_legs) {
+    TriggerRig rig;
+    rig.controller->setCrosshair(1200.0f, 580.0f);   // below the middle of the box: the legs
+    const TriggerRig::Count count = rig.step(100, 26);
+    CHECK(count.downs == 0);
+    CHECK(count.ups == 0);
+    CHECK(!rig.controller->isTriggerFiring());
+}
+
+TEST(trigger_does_not_fire_when_the_crosshair_is_beside_the_body) {
+    TriggerRig rig;
+    rig.controller->setCrosshair(1260.0f, 499.0f);   // chest height, but 30 px past the box edge
+    const TriggerRig::Count count = rig.step(100, 26);
+    CHECK(count.downs == 0);
+    CHECK(count.ups == 0);
+    CHECK(!rig.controller->isTriggerFiring());
+}
+
+TEST(trigger_hold_restarts_when_the_crosshair_leaves_the_fire_zone) {
+    TriggerRig rig;
+    rig.controller->setCrosshair(1200.0f, 499.0f);   // on the chest, inside the fire zone
+    int downs = 0;
+    int64_t firstDownMs = -1;
+    for (int i = 0; i < 40; ++i) {
+        const int64_t atMs = 100 + i * 8;
+        if (i == 4) {
+            rig.controller->setCrosshair(1200.0f, 580.0f);   // off the zone, onto the legs
+        }
+        if (i == 8) {
+            rig.controller->setCrosshair(1200.0f, 499.0f);   // back on the chest
+        }
+        if (i % 2 == 0) {   // the target is fed again every other step, as a detector at 60 Hz would
+            Detection d;
+            d.x = 1170.0f;
+            d.y = 450.0f;
+            d.width = 60.0f;
+            d.height = 180.0f;
+            d.score = 0.9f;
+            rig.tracker.update(&d, 1, atMs * kMs, nullptr);
+        }
+        const AimOutput out = rig.controller->step(atMs * kMs, rig.tracker, rig.profile, PlayerInput());
+        if (out.trigger == TriggerAction::kFireDown) {
+            ++downs;
+            if (firstDownMs < 0) {
+                firstDownMs = atMs;
+            }
+        }
+    }
+    CHECK(downs == 1);
+    // The stay before the excursion lasted 32 ms, short of the 50 ms hold, so the hold restarts
+    // at the re-entry (164 ms) and the fire is due at about 220 ms, not 150 ms.
+    CHECK(firstDownMs >= 212 && firstDownMs <= 228);
+    CHECK(rig.controller->isTriggerFiring());
 }
 
 TEST(trigger_lifts_the_fire_finger_when_the_target_is_lost) {
