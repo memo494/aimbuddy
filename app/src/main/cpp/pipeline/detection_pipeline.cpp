@@ -79,6 +79,27 @@ float smooth(float current, float sample) {
     return current <= 0.0f ? sample : current + (sample - current) * kStatsSmoothing;
 }
 
+/// A probe picture at the given size, framed as a capture: the agreement
+/// pattern, so the two TFLite-family detectors can be compared on it, with
+/// the screen and capture grids the same.
+RoiFrame makeAgreementProbeFrame(int side) {
+    RoiFrame probe;
+    probe.rgba.resize(static_cast<size_t>(side) * side * 4);
+    for (int y = 0; y < side; ++y) {
+        for (int x = 0; x < side; ++x) {
+            for (int channel = 0; channel < 3; ++channel) {
+                probe.rgba[(static_cast<size_t>(y) * side + x) * 4 + channel] =
+                    static_cast<uint8_t>(agreementPictureValue(x, y, channel) * 255.0f);
+            }
+            probe.rgba[(static_cast<size_t>(y) * side + x) * 4 + 3] = 255;
+        }
+    }
+    probe.roi = {0, 0, side};
+    probe.geometry = {side, side, side, side};
+    probe.captureTimeNs = steadyNowNs();
+    return probe;
+}
+
 }  // namespace
 
 DetectionPipeline::DetectionPipeline() {
@@ -165,42 +186,10 @@ void DetectionPipeline::chooseTfliteBackend() {
         LOGI("LiteRT output shape differs from TFLite CPU; TFLite CPU stays");
         return;
     }
-    const int side = tfliteDetector_->inputSize();
-    RoiFrame probe;
-    probe.rgba.resize(static_cast<size_t>(side) * side * 4);
-    for (int y = 0; y < side; ++y) {
-        for (int x = 0; x < side; ++x) {
-            for (int channel = 0; channel < 3; ++channel) {
-                probe.rgba[(static_cast<size_t>(y) * side + x) * 4 + channel] =
-                    static_cast<uint8_t>(agreementPictureValue(x, y, channel) * 255.0f);
-            }
-            probe.rgba[(static_cast<size_t>(y) * side + x) * 4 + 3] = 255;
-        }
-    }
-    probe.roi = {0, 0, side};
-    probe.geometry = {side, side, side, side};
-    probe.captureTimeNs = steadyNowNs();
-
-    const auto medianMs = [this, &probe](Detector* detector) {
-        DetectionBatch batch;
-        for (int i = 0; i < kBackendWarmupRuns; ++i) {
-            if (!running_.load(std::memory_order_acquire) || !detector->detect(probe, batch)) {
-                return -1.0f;
-            }
-        }
-        std::vector<float> times;
-        for (int i = 0; i < kBackendTimedRuns; ++i) {
-            if (!running_.load(std::memory_order_acquire) || !detector->detect(probe, batch)) {
-                return -1.0f;
-            }
-            times.push_back(batch.inferenceMs);
-        }
-        std::sort(times.begin(), times.end());
-        return times[times.size() / 2];
-    };
-    const float cpuMs = medianMs(tfliteDetector_.get());
+    const RoiFrame probe = makeAgreementProbeFrame(tfliteDetector_->inputSize());
+    const float cpuMs = medianTfliteDetectMs(tfliteDetector_.get(), probe);
     if (!running_.load(std::memory_order_acquire)) return;
-    const float litertMs = medianMs(litertGpuDetector_.get());
+    const float litertMs = medianTfliteDetectMs(litertGpuDetector_.get(), probe);
     if (!running_.load(std::memory_order_acquire)) return;
     if (cpuMs <= 0.0f || litertMs <= 0.0f) {
         LOGI("LiteRT timing failed; TFLite CPU stays");
@@ -208,21 +197,152 @@ void DetectionPipeline::chooseTfliteBackend() {
     }
     // Parity on the same probe picture, raw outputs, like the NCNN GPU
     // check: fast and wrong is no use.
-    DetectionBatch cpuBatch;
-    DetectionBatch litertBatch;
-    bool agree = false;
     float error = 0.0f;
-    if (tfliteDetector_->detect(probe, cpuBatch) && litertGpuDetector_->detect(probe, litertBatch)) {
-        const std::vector<float>& cpuOut = tfliteDetector_->rawOutput();
-        const std::vector<float>& litertOut = litertGpuDetector_->rawOutput();
-        agree = outputsAgree(cpuOut.data(), litertOut.data(),
-                             static_cast<int>(cpuOut.size()), &error);
-    }
+    const bool agree = tfliteOutputsAgree(probe, &error);
     const bool useLitert = litertMs < cpuMs * kLiteRtMustBeFasterBy && agree;
     LOGI("LiteRT backend: %s (TFLite CPU %.1f ms, %s %.1f ms, output %s, largest difference %.1f%% of the range)",
          useLitert ? "LiteRT" : "TFLite CPU", cpuMs, litertGpuDetector_->backendName(), litertMs,
          agree ? "matches" : "does not match", 100.0f * error);
     useLitertGpu_ = useLitert;
+}
+
+float DetectionPipeline::medianTfliteDetectMs(Detector* detector, const RoiFrame& probe) {
+    DetectionBatch batch;
+    for (int i = 0; i < kBackendWarmupRuns; ++i) {
+        if (!running_.load(std::memory_order_acquire) || !detector->detect(probe, batch)) {
+            return -1.0f;
+        }
+    }
+    std::vector<float> times;
+    for (int i = 0; i < kBackendTimedRuns; ++i) {
+        if (!running_.load(std::memory_order_acquire) || !detector->detect(probe, batch)) {
+            return -1.0f;
+        }
+        times.push_back(batch.inferenceMs);
+    }
+    std::sort(times.begin(), times.end());
+    return times[times.size() / 2];
+}
+
+bool DetectionPipeline::tfliteOutputsAgree(const RoiFrame& probe, float* error) {
+    DetectionBatch cpuBatch;
+    DetectionBatch litertBatch;
+    if (!tfliteDetector_->detect(probe, cpuBatch) || !litertGpuDetector_->detect(probe, litertBatch)) {
+        return false;
+    }
+    const std::vector<float>& cpuOut = tfliteDetector_->rawOutput();
+    const std::vector<float>& litertOut = litertGpuDetector_->rawOutput();
+    return outputsAgree(cpuOut.data(), litertOut.data(), static_cast<int>(cpuOut.size()), error);
+}
+
+void DetectionPipeline::maybeRetimeGate(int64_t nowNs) {
+    if (detectsByColour()) {
+        return;
+    }
+    const bool ncnn = detector_.isLoaded();
+    const bool tflite = tfliteDetector_ && tfliteDetector_->isLoaded();
+    if (!ncnn && !tflite) {
+        return;
+    }
+    const float inferenceMs = inferenceMs_.load(std::memory_order_relaxed);
+    if (inferenceMs <= 0.0f) {
+        return;
+    }
+    const float frameAgeMs = frameAgeMs_.load(std::memory_order_relaxed);
+    // A confirmed target is locked on: a re-time costs the lock after ~350 ms
+    // of coast, and the trigger bot only fires when locked, so the lock is
+    // also the proxy for firing -- the pipeline cannot see the aim loop's
+    // firing state.
+    TrackView views[kMaxTracks];
+    const int count = tracker_.snapshot(nowNs, views, kMaxTracks, true);
+    bool locked = false;
+    for (int i = 0; i < count; ++i) {
+        if (views[i].phase == TrackPhase::kTracked || views[i].phase == TrackPhase::kCoasting) {
+            locked = true;
+            break;
+        }
+    }
+    // The pipeline only sees the thermal governor's rate limit: SEVERE caps
+    // detections at 15/s, and a re-time's probe runs bypass the thinner.
+    const float limit = maxRate_.load(std::memory_order_relaxed);
+    const bool severeHot = limit > 0.0f && limit <= 15.5f;
+    if (!gatePolicy_.shouldRetime(inferenceMs, frameAgeMs, locked, severeHot, nowNs)) {
+        return;
+    }
+    gatePolicy_.noteRetime(nowNs);
+    if (ncnn) {
+        retimeNcnnBackend(nowNs);
+    } else {
+        retimeTfliteBackend(nowNs);
+    }
+}
+
+void DetectionPipeline::retimeNcnnBackend(int64_t nowNs) {
+    const float incumbentMs = inferenceMs_.load(std::memory_order_relaxed);
+    const char* incumbentName = detector_.backendName();
+    const float challengerMs =
+        detector_.probeChallengerMs([this] { return !running_.load(std::memory_order_acquire); });
+    if (!running_.load(std::memory_order_acquire)) {
+        return;
+    }
+    if (!gatePolicy_.recordRetimeResult(challengerMs, incumbentMs, nowNs)) {
+        if (challengerMs > 0.0f) {
+            LOGI("Gate re-timed: %s %.1f ms keeps the lead (challenger %.1f ms)", incumbentName,
+                 incumbentMs, challengerMs);
+        }
+        return;
+    }
+    const YoloDetector::Backend challenger = detector_.backend() == YoloDetector::Backend::kCpu
+                                                 ? YoloDetector::Backend::kVulkan
+                                                 : YoloDetector::Backend::kCpu;
+    if (!detector_.useBackend(challenger)) {
+        return;  // the challenger went away mid re-time; stay put
+    }
+    backend_.store(detector_.backendName(), std::memory_order_relaxed);
+    char line[192];
+    std::snprintf(line, sizeof(line), "Gate re-timed: %s %.1f ms -> %s %.1f ms", incumbentName,
+                  incumbentMs, detector_.backendName(), challengerMs);
+    keepSessionLine(line);
+    LOGI("%s", line);
+}
+
+void DetectionPipeline::retimeTfliteBackend(int64_t nowNs) {
+    if (!tfliteDetector_ || !tfliteDetector_->isLoaded() || !litertGpuDetector_ ||
+        !litertGpuDetector_->isLoaded()) {
+        // No challenger to time: LiteRT was never loaded, or failed at startup,
+        // and a failed load is never retried in the session.
+        return;
+    }
+    const float incumbentMs = inferenceMs_.load(std::memory_order_relaxed);
+    const char* incumbentName = activeTfliteDetector()->backendName();
+    const RoiFrame probe = makeAgreementProbeFrame(tfliteDetector_->inputSize());
+    Detector* challenger = useLitertGpu_ ? static_cast<Detector*>(tfliteDetector_.get())
+                                         : static_cast<Detector*>(litertGpuDetector_.get());
+    const float challengerMs = medianTfliteDetectMs(challenger, probe);
+    if (!running_.load(std::memory_order_acquire)) {
+        return;
+    }
+    if (challengerMs <= 0.0f) {
+        gatePolicy_.recordRetimeResult(-1.0f, incumbentMs, nowNs);
+        return;
+    }
+    if (!useLitertGpu_ && !tfliteOutputsAgree(probe, nullptr)) {
+        // Switching to LiteRT on a disagreeing answer would be fast and wrong.
+        gatePolicy_.recordRetimeResult(-1.0f, incumbentMs, nowNs);
+        return;
+    }
+    if (!gatePolicy_.recordRetimeResult(challengerMs, incumbentMs, nowNs)) {
+        LOGI("Gate re-timed: %s %.1f ms keeps the lead (challenger %.1f ms)", incumbentName,
+             incumbentMs, challengerMs);
+        return;
+    }
+    useLitertGpu_ = !useLitertGpu_;
+    backend_.store(activeTfliteDetector()->backendName(), std::memory_order_relaxed);
+    char line[192];
+    std::snprintf(line, sizeof(line), "Gate re-timed: %s %.1f ms -> %s %.1f ms", incumbentName,
+                  incumbentMs, activeTfliteDetector()->backendName(), challengerMs);
+    keepSessionLine(line);
+    LOGI("%s", line);
 }
 
 void DetectionPipeline::setColourDetection(bool on) {
@@ -760,6 +880,10 @@ void DetectionPipeline::run() {
             observer_(batch);
         }
         recordStats(batch, arrivedNs);
+        // The backend that won the startup race may no longer be the fastest
+        // once the game loads it: re-time the challenger when nothing is
+        // locked, and flip only on a confirmed, margined win.
+        maybeRetimeGate(arrivedNs);
     }
     LOGI("Detection pipeline stopped");
 }
