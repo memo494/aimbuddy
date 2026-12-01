@@ -1,0 +1,12 @@
+{
+  "title": "AimBuddy General 3",
+  "description": "General 3: YOLO26n trained on PUBG Mobile (ready pictures + labelled gameplay video squares), 3 classes body/head/self, 256 px input.",
+  "author": "AimBuddy",
+  "version": 1,
+  "roles": [
+    "body",
+    "head",
+    "ignore"
+  ],
+  "inputSize": 256
+}
