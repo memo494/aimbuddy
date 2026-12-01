@@ -144,6 +144,13 @@ void Tracker::predictTrack(Track& track, int64_t toNs) const {
         egoMotion_->shiftBetween(track.stateNs, toNs, &egoX, &egoY);
     }
 
+    // The delay filter's state lives in the same frame as the IMM's: move it with the camera,
+    // so the shift is not read as the target's own velocity. A no-op until the filter has
+    // seen its first detection.
+    if (config_.delayKalmanEnabled) {
+        track.delayKalman.applyEgoShift(egoX, egoY);
+    }
+
     // A target missed for longer than the hold time has probably stopped or gone behind something, so its speed fades
     // from then on. A frame or two without it says nothing of the kind: a target the detector sees in only some frames
     // (half hidden, blurred, small) keeps the speed the filter is sure of, where fading all of it at every miss left
@@ -185,6 +192,42 @@ float Tracker::measurementVariance(float boxHeight, float score) const {
     const float scoreNoise = 1.0f + 4.0f * square(1.0f - std::min(score, 1.0f));
     const float sigma = std::max(config_.minPositionSigmaPx, config_.positionSigmaPerBox * boxHeight);
     return square(sigma) * scoreNoise;
+}
+
+dk::Config Tracker::delayKalmanConfig() const {
+    dk::Config config;
+    config.accelNoise = config_.delayKalmanAccelNoise;
+    config.displayLatency = config_.delayKalmanDisplayLatencyS;
+    config.maxHorizon = config_.delayKalmanMaxHorizonS;
+    config.leadMax = config_.delayKalmanLeadMax;
+    config.framePeriod = framePeriodSeconds();
+    return config;
+}
+
+double Tracker::framePeriodSeconds() const {
+    return arrivalGapNs_ > 0 ? static_cast<double>(arrivalGapNs_) * 1e-9 : 1.0 / 30.0;
+}
+
+void Tracker::feedDelayKalman(Track& track, const Detection& detection, int64_t captureNs) const {
+    if (!config_.delayKalmanEnabled) {
+        return;
+    }
+    // The frame period is the measured gap between results: it is what sets how much of a
+    // frame's age the prediction must cover on top of the age itself.
+    track.delayKalman.setFramePeriod(framePeriodSeconds());
+    track.delayKalman.setDisplayLatency(config_.delayKalmanDisplayLatencyS);
+    const double size = std::sqrt(std::max(detection.width * detection.height, 1.0f));
+    track.delayKalman.addMeasurement({static_cast<double>(captureNs) * 1e-9,
+                                      detection.x + detection.width * 0.5,
+                                      detection.y + detection.height * 0.5, size});
+}
+
+void Tracker::resetDelayKalman(Track& track, const Detection& detection, int64_t captureNs) const {
+    if (!config_.delayKalmanEnabled) {
+        return;
+    }
+    track.delayKalman = dk::DelayKalman2D(delayKalmanConfig());
+    feedDelayKalman(track, detection, captureNs);
 }
 
 void Tracker::correctTrack(Track& track, const Detection& detection, bool trusted) const {
@@ -273,6 +316,16 @@ void Tracker::correctTrack(Track& track, const Detection& detection, bool truste
     track.missNs = 0;
     track.unobservedNs = 0;
     track.phase = track.hits >= config_.confirmHits ? TrackPhase::kTracked : TrackPhase::kTentative;
+
+    // Feed the delay filter with this detection at its capture time (track.stateNs is the
+    // capture time: predictTrack ran to it just before). A box that jumped — a size snap, or
+    // a target coming back after cover — restarts the filter instead, the same moments the
+    // IMM re-anchors or restarts its velocity: the jump is not movement.
+    if (widthChanged || heightChanged || returning) {
+        resetDelayKalman(track, detection, track.stateNs);
+    } else {
+        feedDelayKalman(track, detection, track.stateNs);
+    }
 }
 
 void Tracker::startTrack(const Detection& detection, int64_t captureNs) {
@@ -292,6 +345,7 @@ void Tracker::startTrack(const Detection& detection, int64_t captureNs) {
     track.y.reset(detection.y + detection.height * 0.5f, square(positionSigma), square(speedSigma));
     track.width.reset(detection.width, square(config_.sizeSigmaPerBox * detection.width));
     track.height.reset(detection.height, square(config_.sizeSigmaPerBox * detection.height));
+    track.delayKalman = dk::DelayKalman2D(delayKalmanConfig());
 
     correctTrack(track, detection);
 }
@@ -828,38 +882,78 @@ void Tracker::removeTrackAt(int index) {
 }
 
 void Tracker::projectTrack(const Track& track, int64_t atNs, TrackView& view) const {
-    const int64_t aheadNs = std::max<int64_t>(0, std::min(atNs - track.stateNs, config_.maxExtrapolateNs));
-    const float ahead = nsToSeconds(aheadNs);
-
-    // A missed target's speed fades from the end of the hold time on, as in predictTrack: only the part of the look
-    // ahead that falls past it fades the speed. Fading all of it made the box and the aim fall behind a runner at every
-    // frame that missed it.
-    float velocityX = track.x.velocity;
-    float velocityY = track.y.velocity;
-    if (track.phase == TrackPhase::kCoasting) {
-        const int64_t holdLimitNs = holdNs();
-        const int64_t fadedNs = std::max<int64_t>(0, track.missNs + aheadNs - holdLimitNs) -
-                                std::max<int64_t>(0, track.missNs - holdLimitNs);
-        const float keep = std::exp(-nsToSeconds(fadedNs) / config_.coastVelocityDecayS);
-        velocityX *= keep;
-        velocityY *= keep;
-    }
-    // The speed that is carried forward to draw the box is the part of it the filter is sure of.
-    const float carriedX = velocityX * velocityTrust(velocityX, track.x.pVelocity);
-    const float carriedY = velocityY * velocityTrust(velocityY, track.y.pVelocity);
-
-    // Camera motion is exact, so it is applied over the whole interval; the target's own
-    // velocity is only trusted for a short distance beyond the last update.
+    // Camera motion is exact, so it is applied over the whole interval, whichever predictor runs.
     float egoX = 0.0f;
     float egoY = 0.0f;
     if (egoMotion_ != nullptr && atNs > track.stateNs) {
         egoMotion_->shiftBetween(track.stateNs, atNs, &egoX, &egoY);
     }
 
+    // Where the box centre will be at atNs. A confirmed target gets the delay filter's lead
+    // added to the tracker's own position, only when the look ahead runs past the linear
+    // projection's cap AND the phone is detecting slowly enough that it runs past it for
+    // good: the filter's job is the long horizon a slow phone needs (frame age + learned
+    // delay over 150 ms, as at 8 detections a second with 124 ms of age), where it adds its
+    // own 200 ms cap, its capture-time update and its turn handling. The centre stays
+    // anchored on the IMM's position — the filter contributes its velocity and horizon,
+    // not its position. Shorter looks ahead — every drawn box, and the aim on a phone
+    // detecting 15 times a second or faster — keep the linear projection exactly as before.
+    // The rate gate matters as much as the horizon gate: at 15/s the look ahead straddles
+    // the cap inside one detection cycle, and flipping predictors twice a cycle cost the
+    // bench 19 px on the run-300 row.
+    // A snapshot at or before the last update never uses the filter either: it must show
+    // where the target was then, not where it is predicted to be
+    // (see AimController::cannotCloseOn).
+    float centerX = 0.0f;
+    float centerY = 0.0f;
+    float velocityX = track.x.velocity;
+    float velocityY = track.y.velocity;
+    bool predicted = false;
+    const int64_t minPeriodNs = static_cast<int64_t>(config_.delayKalmanMinPeriodS * 1e9f);
+    if (config_.delayKalmanEnabled && track.phase == TrackPhase::kTracked &&
+        atNs - track.stateNs > config_.maxExtrapolateNs && arrivalGapNs_ > minPeriodNs) {
+        const dk::Output out = track.delayKalman.predict(static_cast<double>(atNs) * 1e-9);
+        if (out.valid) {
+            // The centre is the tracker's own position with the filter's lead added, not the
+            // filter's position: the IMM is the better smoother (its position jitters a still
+            // target's drawn box less), and the filter's value is its velocity — capture-time
+            // updated, NIS-adaptive on turns — and its horizon, not its position. Anchoring
+            // on the filter's position fed the aim loop its noise on a constant-velocity
+            // runner (the run-300 bench row went 44.3 -> 53.7 px); anchoring on the IMM
+            // keeps the loop calm and the lead still does the long-horizon work.
+            centerX = track.x.position + static_cast<float>(out.leadX) + egoX;
+            centerY = track.y.position + static_cast<float>(out.leadY) + egoY;
+            predicted = true;
+        }
+    }
+    if (!predicted) {
+        const int64_t aheadNs = std::max<int64_t>(0, std::min(atNs - track.stateNs, config_.maxExtrapolateNs));
+        const float ahead = nsToSeconds(aheadNs);
+
+        // A missed target's speed fades from the end of the hold time on, as in predictTrack: only the part of the look
+        // ahead that falls past it fades the speed. Fading all of it made the box and the aim fall behind a runner at every
+        // frame that missed it.
+        if (track.phase == TrackPhase::kCoasting) {
+            const int64_t holdLimitNs = holdNs();
+            const int64_t fadedNs = std::max<int64_t>(0, track.missNs + aheadNs - holdLimitNs) -
+                                    std::max<int64_t>(0, track.missNs - holdLimitNs);
+            const float keep = std::exp(-nsToSeconds(fadedNs) / config_.coastVelocityDecayS);
+            velocityX *= keep;
+            velocityY *= keep;
+        }
+        // The speed that is carried forward to draw the box is the part of it the filter is sure of.
+        const float carriedX = velocityX * velocityTrust(velocityX, track.x.pVelocity);
+        const float carriedY = velocityY * velocityTrust(velocityY, track.y.pVelocity);
+
+        // The target's own velocity is only trusted for a short distance beyond the last update.
+        centerX = track.x.position + carriedX * ahead + egoX;
+        centerY = track.y.position + carriedY * ahead + egoY;
+    }
+
     view.id = track.id;
     view.classId = track.classId;
-    view.centerX = track.x.position + carriedX * ahead + egoX;
-    view.centerY = track.y.position + carriedY * ahead + egoY;
+    view.centerX = centerX;
+    view.centerY = centerY;
     view.width = track.width.value;
     view.height = track.height.value;
     view.velocityX = velocityX;

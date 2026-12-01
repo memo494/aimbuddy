@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <mutex>
 
+#include "delay_kalman.h"
 #include "ego_motion.h"
 #include "kalman.h"
 
@@ -151,6 +152,38 @@ struct TrackerConfig {
                                           ///< move the position is corrected from the measurement and the error
                                           ///< is not mistaken for target speed.
 
+    // --- Delay-compensated prediction (aim-side) ---
+    // One dk::DelayKalman2D per track predicts where the target will be when a
+    // camera move made now takes effect. The tracker's own IMM (ManeuveringFilter)
+    // is untouched and still does association, gating and the velocity the
+    // feed-forward trusts; the delay filter only replaces the linear projection
+    // in projectTrack for confirmed targets. It is fed with matched detections
+    // at their capture time, so a 124 ms-old result is corrected at the instant
+    // it describes instead of being treated as current, and it predicts ahead
+    // to the measured frame age plus the learned camera delay. The filter's own
+    // display latency is zero (see delayKalmanDisplayLatencyS below): the aim
+    // snapshots at now plus the learned camera delay, which already is the
+    // display latency.
+    bool delayKalmanEnabled = true;       ///< Switch the aim-side prediction off to get exactly the old behaviour.
+    float delayKalmanMinPeriodS = 0.100f;  ///< Results arriving slower than this (a detection period over
+                                          ///< 100 ms, under 10 a second) hand the long look ahead to the delay
+                                          ///< filter. Faster than that the linear projection covers the horizon
+                                          ///< and the filter's position is the noisier one. The gate reads the
+                                          ///< measured arrival gap, which is stable across a run, so the
+                                          ///< predictor does not flip back and forth inside one detection cycle:
+                                          ///< gating on the horizon alone did that at 15/s, where the look
+                                          ///< ahead straddles the 150 ms cap, and cost the run-300 bench row
+                                          ///< 19 px (17.4 -> 36.2 px) on the switching alone.
+    float delayKalmanDisplayLatencyS = 0.0f; ///< Extra display latency the filter adds on top of the snapshot
+                                          ///< time. Zero for AimBuddy: the aim already snapshots at now + the
+                                          ///< learned camera delay, which IS the display latency, so adding the
+                                          ///< demo's 30 ms on top over-leads (the probe measured settle 1.30 s
+                                          ///< and a prediction error of 8.2 px with 30 ms, 0.63 s and 4.8 px
+                                          ///< with 0). The demo's value is documented in delay_kalman.h.
+    float delayKalmanMaxHorizonS = 0.200f;     ///< Never predict further ahead than this.
+    float delayKalmanAccelNoise = 1000.0f;     ///< Base process noise, px/s^2 (see dk::Config).
+    float delayKalmanLeadMax = 0.8f;           ///< Fraction of the full velocity lead applied, 0 to 1.
+
     /**
      * Thresholds derived from the single "minimum confidence" setting the player sees.
      *
@@ -233,6 +266,9 @@ private:
         ManeuveringFilter y;
         LevelFilter width;
         LevelFilter height;
+        dk::DelayKalman2D delayKalman{dk::Config{}};  ///< Aim-side predictor: fed with matched detections at capture time,
+                                        ///< used by projectTrack for confirmed targets. The IMM above still
+                                        ///< does association and the velocity the feed-forward trusts.
         float score = 0.0f;
         int hits = 0;
         int64_t stateNs = 0;      ///< The instant the filters describe.
@@ -292,6 +328,18 @@ private:
     float measurementVariance(float boxHeight, float score) const;
     void predictTrack(Track& track, int64_t toNs) const;
     void correctTrack(Track& track, const Detection& detection, bool trusted = false) const;
+    /// Builds the delay filter's tuning from the tracker config.
+    dk::Config delayKalmanConfig() const;
+    /// The detection period the delay filter should assume: the measured gap
+    /// between results when known, else one frame at 30 Hz.
+    double framePeriodSeconds() const;
+    /// Feeds one matched detection to the track's delay filter, at capture time.
+    void feedDelayKalman(Track& track, const Detection& detection, int64_t captureNs) const;
+    /// Restarts the track's delay filter at one detection: used when the box
+    /// jumped (a size snap, or a target coming back after cover), where the
+    /// jump is not movement and must not be read as speed — the same moments
+    /// the IMM re-anchors or restarts its velocity.
+    void resetDelayKalman(Track& track, const Detection& detection, int64_t captureNs) const;
     void startTrack(const Detection& detection, int64_t captureNs);
     /// Scores one track/detection pair. `bufferRatio` expands both boxes around their centres before the overlap
     /// is measured (0 means the boxes as they are); the distance fallback for pairs that still do not overlap is

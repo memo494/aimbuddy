@@ -468,10 +468,18 @@ struct FollowScore {
 };
 
 /// Runs one moving-target case with each seed and averages what the aim did.
-FollowScore runFollowCase(const simulation::SimulatedGame::Truth& truth, const simulation::SimulatedGame::Path& path) {
+/// With `delayKalman` off, the tracker's delay filter is switched off, so the case runs with
+/// the old linear projection: the before half of a before/after pair for the slow phone.
+FollowScore runFollowCase(const simulation::SimulatedGame::Truth& truth, const simulation::SimulatedGame::Path& path,
+                          bool delayKalman = true) {
     FollowScore total;
     for (const uint32_t seed : kSeeds) {
         simulation::SimulatedGame game(truth, simulation::baseSettings(), path, seed);
+        if (!delayKalman) {
+            TrackerConfig config;
+            config.delayKalmanEnabled = false;
+            game.setTrackerConfig(config);
+        }
         double squares = 0.0;
         int samples = 0;
         int onHead = 0;
@@ -504,16 +512,22 @@ simulation::SimulatedGame::Truth phoneDetecting(int periodMs, int latencyMs, flo
     return truth;
 }
 
-/// The aim controller following targets that move, on phones that detect at three rates.
+/// The aim controller following targets that move, on phones that detect at four rates.
+/// The 8/s column is the phone in a real match when it is hot: the detector manages 8 results
+/// a second, each 124 ms old. It is the regime the delay-compensated prediction is for — the
+/// look ahead (age + camera delay) runs past the linear projection's 150 ms cap there.
 void benchMovingTargets() {
     struct Phone {
         const char* name;
         simulation::SimulatedGame::Truth truth;
+        bool delayKalman = true;   ///< False runs the same phone with the delay filter off: the before half.
     };
     const Phone phones[] = {
         {"60/s, 20 ms", phoneDetecting(16, 20, 2.0f)},
         {"30/s, 40 ms", phoneDetecting(33, 40, 2.5f)},
         {"15/s, 70 ms", phoneDetecting(66, 70, 3.0f)},
+        {"8/s, 124 ms", phoneDetecting(124, 124, 3.0f)},
+        {"8/s, 124 ms (linear)", phoneDetecting(124, 124, 3.0f), false},
     };
     struct Motion {
         const char* name;
@@ -531,8 +545,8 @@ void benchMovingTargets() {
     std::printf("| --- | --- | ---: | ---: |\n");
     for (const Motion& motion : motions) {
         for (const Phone& phone : phones) {
-            const FollowScore score = runFollowCase(phone.truth, motion.path);
-            std::printf("| %-36s | %-11s | %6.1f px | %5.1f%% |\n", motion.name, phone.name, score.rmsPx, 100.0 * score.onHeadShare);
+            const FollowScore score = runFollowCase(phone.truth, motion.path, phone.delayKalman);
+            std::printf("| %-36s | %-20s | %6.1f px | %5.1f%% |\n", motion.name, phone.name, score.rmsPx, 100.0 * score.onHeadShare);
         }
     }
 }
