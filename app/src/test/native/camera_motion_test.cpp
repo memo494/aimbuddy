@@ -38,6 +38,109 @@ void feedEstimator(ResponseEstimator& estimator, FingerLog& log, float gain, flo
 
 }  // namespace
 
+/// Feeds the motion a scene that slides `gain` times the finger's move, `delayS` after it, for
+/// `frames` frames of 16 ms, continuing the clock from `nowNs` and the finger's sweep from
+/// `frame`. The finger sweeps back and forth, like a controller closing on a target.
+void feedGain(CameraMotion& motion, float gain, float delayS, int frames, int64_t& nowNs, int& frame,
+              testing::Random& random) {
+    FingerLog truth;   // what really lands, for the true delay
+    for (int i = 0; i < frames; ++i, ++frame) {
+        const int64_t toNs = nowNs + 16 * kMs;
+        const float finger = 10.0f * std::sin(0.1f * static_cast<float>(frame));
+        motion.recordFinger(toNs - 16 * kMs, 8 * kMs, finger, finger * 0.5f);
+        truth.record(toNs - 16 * kMs, 8 * kMs, finger, finger * 0.5f);
+        float fingerX, fingerY;
+        truth.landedBetween(delayS, toNs - 16 * kMs, toNs, &fingerX, &fingerY);
+        motion.addMeasurement(toNs - 16 * kMs, toNs, -gain * fingerX + static_cast<float>(random.gaussian(0.5)),
+                              -gain * fingerY + static_cast<float>(random.gaussian(0.5)), 1.0f);
+        nowNs = toNs;
+    }
+}
+
+TEST(camera_motion_keeps_a_scoped_gain_apart_from_the_hipfire_one) {
+    CameraMotion motion;
+    motion.setPrior({1.5f, 1.5f, 0.05f, false}, true);
+    testing::Random random(21);
+    int64_t nowNs = 0;
+    int frame = 0;
+
+    // Hipfire first: the camera answers with a gain of 2.0.
+    feedGain(motion, 2.0f, 0.05f, 180, nowNs, frame, random);
+    CHECK(motion.hasLearned());
+    CHECK(!motion.isScoped());
+    CHECK_NEAR(motion.response().gainX, 2.0, 0.3);
+    CHECK_NEAR(motion.response().gainY, 2.0, 0.3);
+    CHECK(motion.confidence() > 0.5f);
+
+    // Scoping in: the scoped state starts from the prior, not from the hipfire gain.
+    motion.setScoped(true);
+    CHECK(motion.isScoped());
+    CHECK_NEAR(motion.response().gainX, 1.5, 1e-6);
+    CHECK_NEAR(motion.response().gainY, 1.5, 1e-6);
+
+    // While scoped the camera answers with a gain of 0.75: that is learned apart.
+    feedGain(motion, 0.75f, 0.05f, 180, nowNs, frame, random);
+    CHECK_NEAR(motion.response().gainX, 0.75, 0.2);
+    CHECK_NEAR(motion.response().gainY, 0.75, 0.2);
+    CHECK(motion.confidence() > 0.5f);
+
+    // Scoping out: the hipfire gain is still what it was, not corrupted by the scoped samples.
+    motion.setScoped(false);
+    CHECK(!motion.isScoped());
+    CHECK_NEAR(motion.response().gainX, 2.0, 0.3);
+    CHECK_NEAR(motion.response().gainY, 2.0, 0.3);
+
+    // Scoping in again: the scoped gain is there at once, with no samples fed since the switch.
+    motion.setScoped(true);
+    CHECK_NEAR(motion.response().gainX, 0.75, 0.2);
+    CHECK_NEAR(motion.response().gainY, 0.75, 0.2);
+
+    const CameraMotion::LearnedResponses learned = motion.learnedResponses();
+    CHECK_NEAR(learned.hipfire.gainX, 2.0, 0.3);
+    CHECK(learned.hipfireConfidence > 0.5f);
+    CHECK_NEAR(learned.scoped.gainX, 0.75, 0.2);
+    CHECK(learned.scopedConfidence > 0.5f);
+}
+
+TEST(camera_motion_seeds_both_states_from_an_earlier_run) {
+    CameraMotion motion;
+    motion.setPrior({1.5f, 1.5f, 0.05f, false}, true);
+    motion.seed({5.0f, 4.0f, 0.07f, false}, 0.8f);
+    motion.seedScoped({2.0f, 2.5f, 0.06f, false}, 0.7f);
+    CHECK(motion.hasLearned());
+    CHECK(!motion.isScoped());
+    CHECK_NEAR(motion.response().gainX, 5.0, 1e-6);
+    CHECK_NEAR(motion.response().gainY, 4.0, 1e-6);
+    CHECK_NEAR(motion.response().delayS, 0.07, 1e-6);
+    motion.setScoped(true);
+    CHECK_NEAR(motion.response().gainX, 2.0, 1e-6);
+    CHECK_NEAR(motion.response().gainY, 2.5, 1e-6);
+    CHECK_NEAR(motion.response().delayS, 0.06, 1e-6);
+    // Seeded figures are only a starting point in both states: however sure the earlier run
+    // was, this one has not seen the camera yet.
+    const CameraMotion::LearnedResponses learned = motion.learnedResponses();
+    CHECK(learned.hipfireConfidence <= 0.36f && learned.hipfireConfidence > 0.3f);
+    CHECK(learned.scopedConfidence <= 0.36f && learned.scopedConfidence > 0.3f);
+}
+
+TEST(camera_motion_switching_learning_off_uses_the_prior_for_both_states) {
+    CameraMotion motion;
+    motion.setPrior({1.5f, 1.5f, 0.05f, false}, true);
+    testing::Random random(23);
+    int64_t nowNs = 0;
+    int frame = 0;
+    feedGain(motion, 2.0f, 0.05f, 180, nowNs, frame, random);
+    motion.setScoped(true);
+    feedGain(motion, 0.75f, 0.05f, 180, nowNs, frame, random);
+    CHECK_NEAR(motion.response().gainX, 0.75, 0.2);
+
+    // With learning off the player's own figures are used, in both states.
+    motion.setPrior({1.5f, 1.5f, 0.05f, false}, false);
+    CHECK_NEAR(motion.response().gainX, 1.5, 1e-6);
+    motion.setScoped(false);
+    CHECK_NEAR(motion.response().gainX, 1.5, 1e-6);
+}
+
 TEST(finger_log_counts_the_share_of_a_move_that_lands_in_the_window) {
     FingerLog log;
     log.record(100 * kMs, 100 * kMs, 10.0f, -20.0f);   // spread over 100 ms, landing 50 ms after it was sent

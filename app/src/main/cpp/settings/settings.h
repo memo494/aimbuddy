@@ -82,6 +82,10 @@ struct Settings {
     float learnedGainY = 0.0f;
     float learnedDelayMs = 0.0f;
     float learnedConfidence = 0.0f;       ///< 0 to 1: how well that measurement was backed.
+    float learnedScopedGainX = 0.0f;      ///< What was measured last time while looking through a scope; 0 means nothing was.
+    float learnedScopedGainY = 0.0f;
+    float learnedScopedDelayMs = 0.0f;
+    float learnedScopedConfidence = 0.0f;   ///< 0 to 1: how well that measurement was backed.
     float anchorX = 0.78f;                ///< Where the assist finger rests, as a fraction of the display width...
     float anchorY = 0.45f;                ///< ...and height.
     float anchorRadius = 250.0f;          ///< The finger never travels further than this from its resting place.

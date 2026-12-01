@@ -83,44 +83,81 @@ float stepGain(float current, float target, float rate, float maxFactor) {
 void CameraMotion::setPrior(const CameraResponse& prior, bool learn) {
     std::lock_guard<std::mutex> lock(mutex_);
     prior_ = prior;
-    estimator_.setInvertY(prior.invertY);
+    for (State& state : states_) {
+        state.estimator.setInvertY(prior.invertY);
+    }
     if (learn != learn_) {
-        hasLearned_ = false;
+        for (State& state : states_) {
+            state.hasLearned = false;
+        }
         learn_ = learn;
     }
-    if (!learn_ || !hasLearned_) {
-        current_ = prior;
-        confidence_ = learn_ ? kPriorConfidence : kManualConfidence;
-    } else {
-        current_.invertY = prior.invertY;
+    for (State& state : states_) {
+        if (!learn_ || !state.hasLearned) {
+            state.current = prior;
+            state.confidence = learn_ ? kPriorConfidence : kManualConfidence;
+        } else {
+            state.current.invertY = prior.invertY;
+        }
     }
+}
+
+void CameraMotion::seedState(State& state, const CameraResponse& earlier, float confidence, bool invertY) {
+    state.current.gainX = std::clamp(earlier.gainX, kMinGain, kMaxGain);
+    state.current.gainY = std::clamp(earlier.gainY, kMinGain, kMaxGain);
+    state.current.delayS = std::clamp(earlier.delayS, 0.0f, kMaxDelayS);
+    state.current.invertY = invertY;
+    // However well an earlier run knew the camera, this run has not seen it yet (the game, its
+    // sensitivity or the scene may differ), so the figures start out only as trusted as a guess.
+    state.confidence = std::clamp(confidence, 0.0f, kPriorConfidence);
+    state.hasLearned = true;
 }
 
 void CameraMotion::seed(const CameraResponse& earlier, float confidence) {
     std::lock_guard<std::mutex> lock(mutex_);
-    current_.gainX = std::clamp(earlier.gainX, kMinGain, kMaxGain);
-    current_.gainY = std::clamp(earlier.gainY, kMinGain, kMaxGain);
-    current_.delayS = std::clamp(earlier.delayS, 0.0f, kMaxDelayS);
-    current_.invertY = prior_.invertY;
-    // However well an earlier run knew the camera, this run has not seen it yet (the game, its
-    // sensitivity or the scene may differ), so the figures start out only as trusted as a guess.
-    confidence_ = std::clamp(confidence, 0.0f, kPriorConfidence);
-    hasLearned_ = true;
+    seedState(states_[0], earlier, confidence, prior_.invertY);
+}
+
+void CameraMotion::seedScoped(const CameraResponse& earlier, float confidence) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    seedState(states_[1], earlier, confidence, prior_.invertY);
 }
 
 CameraResponse CameraMotion::response() const {
     std::lock_guard<std::mutex> lock(mutex_);
-    return current_;
+    return states_[active_].current;
 }
 
 float CameraMotion::confidence() const {
     std::lock_guard<std::mutex> lock(mutex_);
-    return confidence_;
+    return states_[active_].confidence;
 }
 
 bool CameraMotion::hasLearned() const {
     std::lock_guard<std::mutex> lock(mutex_);
-    return hasLearned_;
+    return states_[0].hasLearned || states_[1].hasLearned;
+}
+
+void CameraMotion::setScoped(bool scoped) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    active_ = scoped ? 1 : 0;
+}
+
+bool CameraMotion::isScoped() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return active_ == 1;
+}
+
+CameraMotion::LearnedResponses CameraMotion::learnedResponses() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    LearnedResponses out;
+    out.hipfire = states_[0].current;
+    // A state that was never measured or seeded only holds the prior: its figures are a guess,
+    // not something to keep for next time.
+    out.hipfireConfidence = states_[0].hasLearned ? states_[0].confidence : 0.0f;
+    out.scoped = states_[1].current;
+    out.scopedConfidence = states_[1].hasLearned ? states_[1].confidence : 0.0f;
+    return out;
 }
 
 void CameraMotion::recordFinger(int64_t sentNs, int64_t spreadNs, float dx, float dy) {
@@ -131,8 +168,8 @@ void CameraMotion::recordFinger(int64_t sentNs, int64_t spreadNs, float dx, floa
 void CameraMotion::modelShift(int64_t fromNs, int64_t toNs, float* dx, float* dy) const {
     float fingerX = 0.0f;
     float fingerY = 0.0f;
-    fingers_.landedBetween(current_.delayS, fromNs, toNs, &fingerX, &fingerY);
-    current_.sceneShift(fingerX, fingerY, dx, dy);
+    fingers_.landedBetween(states_[active_].current.delayS, fromNs, toNs, &fingerX, &fingerY);
+    states_[active_].current.sceneShift(fingerX, fingerY, dx, dy);
 }
 
 void CameraMotion::addMeasurement(int64_t fromNs, int64_t toNs, float dx, float dy, float quality) {
@@ -155,10 +192,13 @@ void CameraMotion::addMeasurement(int64_t fromNs, int64_t toNs, float dx, float 
     if (!learn_) {
         return;
     }
-    estimator_.addSample(fingers_, {fromNs, toNs, dx, dy, quality});
-    if (toNs - lastEstimateNs_ >= kEstimateEveryNs) {
-        lastEstimateNs_ = toNs;
-        adopt(estimator_.estimate());
+    // The sample teaches the state in use: hipfire measurements never move the scoped gain,
+    // and scoped measurements never move the hipfire one.
+    State& state = states_[active_];
+    state.estimator.addSample(fingers_, {fromNs, toNs, dx, dy, quality});
+    if (toNs - state.lastEstimateNs >= kEstimateEveryNs) {
+        state.lastEstimateNs = toNs;
+        adopt(state.estimator.estimate());
     }
 }
 
@@ -166,7 +206,15 @@ void CameraMotion::adopt(const ResponseEstimator::Estimate& estimate) {
     if (!estimate.valid) {
         return;
     }
-    const bool jump = !hasLearned_ && estimate.confidence >= kJumpConfidence;
+    State& state = states_[active_];
+    // A state that has never learned jumps straight to its first confident estimate — but only
+    // the hipfire state, whose first estimate is measured while the aim settles in at the start
+    // of a run. The scoped state's first estimate is measured mid-fight, while the finger chases
+    // a target at four times the speed and turns often, so the fit is noisy (it once read 2.04
+    // for a true gain of 0.75) and jumping to it wholesale over-drives the aim; the scoped gain
+    // is stepped towards instead, as a state that has already learned is. Once the scoped gain
+    // has been learned, switching back to it needs no jump at all — the value is already there.
+    const bool jump = active_ == 0 && !state.hasLearned && estimate.confidence >= kJumpConfidence;
     const float rate = std::clamp(estimate.confidence, 0.25f, 0.7f);
     const float maxFactor = jump ? kMaxGain : kMaxGainStep;
     const float stepRate = jump ? 1.0f : rate;
@@ -183,22 +231,23 @@ void CameraMotion::adopt(const ResponseEstimator::Estimate& estimate) {
         targetY = estimate.gainX * priorRatioY;
     }
     if (jump || estimate.hasGainX || estimate.hasGainY) {
-        current_.gainX = stepGain(current_.gainX, targetX, stepRate, maxFactor);
-        current_.gainY = stepGain(current_.gainY, targetY, stepRate, maxFactor);
+        state.current.gainX = stepGain(state.current.gainX, targetX, stepRate, maxFactor);
+        state.current.gainY = stepGain(state.current.gainY, targetY, stepRate, maxFactor);
     }
     if (estimate.hasDelay) {
         const float wanted = std::clamp(estimate.delayS, 0.0f, kMaxDelayS);
-        const float step = std::clamp(stepRate * (wanted - current_.delayS), -kMaxDelayStepS, kMaxDelayStepS);
-        current_.delayS = jump ? wanted : current_.delayS + step;
+        const float step = std::clamp(stepRate * (wanted - state.current.delayS), -kMaxDelayStepS, kMaxDelayStepS);
+        state.current.delayS = jump ? wanted : state.current.delayS + step;
     }
-    confidence_ = hasLearned_ ? confidence_ + kConfidencePull * (estimate.confidence - confidence_) : estimate.confidence;
-    hasLearned_ = true;
+    state.confidence = state.hasLearned ? state.confidence + kConfidencePull * (estimate.confidence - state.confidence)
+                                        : estimate.confidence;
+    state.hasLearned = true;
 }
 
 void CameraMotion::unseenFinger(float* dx, float* dy) const {
     std::lock_guard<std::mutex> lock(mutex_);
     // Everything that lands after the newest captured frame, however far ahead.
-    fingers_.landedBetween(current_.delayS, measured_.latestNs(), kForeverNs, dx, dy);
+    fingers_.landedBetween(states_[active_].current.delayS, measured_.latestNs(), kForeverNs, dx, dy);
 }
 
 int64_t CameraMotion::measuredUntilNs() const {
@@ -233,7 +282,7 @@ CameraMotion::Answer CameraMotion::fingerAnswered(int64_t fromNs, int64_t toNs, 
     std::lock_guard<std::mutex> lock(mutex_);
     float fingerX = 0.0f;
     float fingerY = 0.0f;
-    fingers_.landedBetween(current_.delayS, fromNs, toNs, &fingerX, &fingerY);
+    fingers_.landedBetween(states_[active_].current.delayS, fromNs, toNs, &fingerX, &fingerY);
     float slideX = 0.0f;
     float slideY = 0.0f;
     int64_t coveredNs = 0;
@@ -306,7 +355,7 @@ void CameraMotion::playerMomentum(int64_t seenUntilNs, int64_t fromNs, int64_t t
     // While the assist's finger is moving, how much of the slide was its own is a guess.
     float fingerX = 0.0f;
     float fingerY = 0.0f;
-    fingers_.landedBetween(current_.delayS, windowFromNs, seenUntilNs, &fingerX, &fingerY);
+    fingers_.landedBetween(states_[active_].current.delayS, windowFromNs, seenUntilNs, &fingerX, &fingerY);
     if (std::hypot(fingerX, fingerY) > kMomentumAssistFingerPx) {
         return;
     }
@@ -326,8 +375,10 @@ void CameraMotion::clear() {
     std::lock_guard<std::mutex> lock(mutex_);
     fingers_.clear();
     measured_.clear();
-    estimator_.reset();
-    lastEstimateNs_ = 0;
+    for (State& state : states_) {
+        state.estimator.reset();
+        state.lastEstimateNs = 0;
+    }
 }
 
 }  // namespace aimbuddy

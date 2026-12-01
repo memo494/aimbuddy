@@ -155,6 +155,12 @@ aimbuddy::AimLoopConfig makeAimLoopConfig() {
     config.learned.gainY = settings.learnedGainY;
     config.learned.delayS = settings.learnedDelayMs * 0.001f;
     config.learnedConfidence = settings.learnedConfidence;
+    config.hasLearnedScoped = settings.learnedScopedConfidence > 0.0f && settings.learnedScopedGainX > 0.0f &&
+                              settings.learnedScopedGainY > 0.0f;
+    config.learnedScoped.gainX = settings.learnedScopedGainX;
+    config.learnedScoped.gainY = settings.learnedScopedGainY;
+    config.learnedScoped.delayS = settings.learnedScopedDelayMs * 0.001f;
+    config.learnedScopedConfidence = settings.learnedScopedConfidence;
     return config;
 }
 
@@ -183,20 +189,34 @@ void keepLearnedColour(bool found, const aimbuddy::ColourRange& range) {
     });
 }
 
-/// Keeps what the aim loop measured about the game's camera, so the next run starts close to right.
-void keepLearnedCamera(const aimbuddy::CameraResponse& response, float confidence) {
+/// Keeps what the aim loop measured about the game's camera, for the hipfire state and the
+/// scoped one, so the next run starts close to right in both. A state that was never measured
+/// reports a confidence of zero and is left alone.
+void keepLearnedCamera(const aimbuddy::CameraResponse& hipfire, float hipfireConfidence,
+                       const aimbuddy::CameraResponse& scoped, float scopedConfidence) {
     Settings settings = g_settingsStore.get();
-    const bool unchanged = std::fabs(settings.learnedGainX - response.gainX) < 0.05f * response.gainX &&
-                           std::fabs(settings.learnedGainY - response.gainY) < 0.05f * response.gainY &&
-                           std::fabs(settings.learnedDelayMs - response.delayS * 1000.0f) < 4.0f;
-    if (unchanged) {
+    const auto sameAs = [](float storedGainX, float storedGainY, float storedDelayMs, const aimbuddy::CameraResponse& response) {
+        return std::fabs(storedGainX - response.gainX) < 0.05f * response.gainX &&
+               std::fabs(storedGainY - response.gainY) < 0.05f * response.gainY &&
+               std::fabs(storedDelayMs - response.delayS * 1000.0f) < 4.0f;
+    };
+    if ((hipfireConfidence <= 0.0f || sameAs(settings.learnedGainX, settings.learnedGainY, settings.learnedDelayMs, hipfire)) &&
+        (scopedConfidence <= 0.0f || sameAs(settings.learnedScopedGainX, settings.learnedScopedGainY, settings.learnedScopedDelayMs, scoped))) {
         return;
     }
-    g_settingsStore.update([response, confidence](Settings& current) {
-        current.learnedGainX = response.gainX;
-        current.learnedGainY = response.gainY;
-        current.learnedDelayMs = response.delayS * 1000.0f;
-        current.learnedConfidence = confidence;
+    g_settingsStore.update([hipfire, hipfireConfidence, scoped, scopedConfidence](Settings& current) {
+        if (hipfireConfidence > 0.0f) {
+            current.learnedGainX = hipfire.gainX;
+            current.learnedGainY = hipfire.gainY;
+            current.learnedDelayMs = hipfire.delayS * 1000.0f;
+            current.learnedConfidence = hipfireConfidence;
+        }
+        if (scopedConfidence > 0.0f) {
+            current.learnedScopedGainX = scoped.gainX;
+            current.learnedScopedGainY = scoped.gainY;
+            current.learnedScopedDelayMs = scoped.delayS * 1000.0f;
+            current.learnedScopedConfidence = scopedConfidence;
+        }
     });
 }
 

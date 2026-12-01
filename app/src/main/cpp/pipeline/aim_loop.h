@@ -26,6 +26,9 @@ struct AimLoopConfig {
     bool hasLearned = false;       ///< An earlier run measured the camera: the two fields below say what it found.
     CameraResponse learned;
     float learnedConfidence = 0.0f;
+    bool hasLearnedScoped = false;   ///< An earlier run measured the camera while scoped: the two fields below.
+    CameraResponse learnedScoped;
+    float learnedScopedConfidence = 0.0f;
 };
 
 /**
@@ -44,8 +47,11 @@ public:
     /// Asked for the current wishes a few times a second; must be cheap and safe to call from this loop's thread.
     using ConfigSource = std::function<AimLoopConfig()>;
 
-    /// Told now and then what the camera's answer to the finger turned out to be, so it can be kept for next time.
-    using LearnedSink = std::function<void(const CameraResponse& response, float confidence)>;
+    /// Told now and then what the camera's answer to the finger turned out to be, for the hipfire
+    /// state and the scoped one, so both can be kept for next time. A state that was never measured
+    /// reports a confidence of zero and must not be kept.
+    using LearnedSink = std::function<void(const CameraResponse& hipfire, float hipfireConfidence,
+                                           const CameraResponse& scoped, float scopedConfidence)>;
 
     /// What the loop is doing, for the app to show.
     struct Stats {
