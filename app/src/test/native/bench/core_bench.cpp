@@ -6,7 +6,8 @@
 //  - how the aim copes with targets that go behind cover, show only in part, or are seen in some frames only.
 //  - how quickly the trigger bot fires once the aim is on a target, and how cleanly it lets go when the target is lost.
 //  - how the aim copes with a target glued to the player's own place (self-exclusion), while a second target crosses above it.
-// Build and run: sh app/src/test/native/bench/run.sh [runs], or with "camera", "follow", "cover", "trigger" or "self" for one simulation only.
+//  - how the aim copes when the GPU slows under the game and the backend gate has to be re-timed (gate).
+// Build and run: sh app/src/test/native/bench/run.sh [runs], or with "camera", "follow", "cover", "trigger", "self", "scope" or "gate" for one simulation only.
 // The timings are for this machine's processor, not a phone's, and the simulation is not a real game.
 #include <algorithm>
 #include <chrono>
@@ -22,6 +23,7 @@
 #include "core/colour_blobs.h"
 #include "core/detection_decoder.h"
 #include "core/fingerprint.h"
+#include "core/gate_policy.h"
 #include "core/global_motion.h"
 #include "core/self_zone.h"
 #include "core/touch_mux.h"
@@ -1068,10 +1070,217 @@ void benchScoped() {
     }
 }
 
+/// The load crossover the gate re-timing is for: the game saturates the GPU while the CPU stays
+/// put, and the aim has to notice and switch backends -- without losing a lock to do it.
+///
+/// The driver is the pipeline's re-timing half, fed with simulated time: it smooths the
+/// inference time the way recordStats() does (weight 0.05, fed every 100 ms), asks the real
+/// GatePolicy when to re-time, and, while a re-time runs, hides the target from the detector
+/// (the pipeline thread is busy timing the challenger and detects nothing). The latency the
+/// game sees comes from here: the GPU is fast until the game saturates it at 2 s, the CPU is
+/// steady throughout, and the detector's period is its latency (a serial detector).
+struct GateDriver {
+    /// GPU latency before the crossover (ms), and after it; CPU latency throughout (ms).
+    static constexpr float kGpuBeforeMs = 100.0f;
+    static constexpr float kGpuAfterMs = 200.0f;
+    static constexpr float kCpuMs = 120.0f;
+    /// When the game saturates the GPU (s), and the lull the switch waits for (s).
+    static constexpr float kCrossoverS = 2.0f;
+    static constexpr float kLullFromS = 12.0f;
+    static constexpr float kLullToS = 18.0f;
+    /// No detections while a re-time runs: the challenger-only half of the ~3 s a full
+    /// re-timing costs.
+    static constexpr int64_t kBlackoutNs = 1'500'000'000LL;
+
+    GatePolicy policy;       ///< The real re-timing policy, driven by simulated time.
+    bool usePolicy = true;   ///< False: never re-time (the no-re-gating row).
+    bool useGpu = true;      ///< Which backend the simulated phone is on.
+    bool waitForLull = true; ///< False: re-time as soon as the trigger fires, even locked (the contrast row).
+    bool retiming = false;
+    int64_t blackoutUntilNs = 0;   ///< No detections until then, while a re-time is running.
+    float emaMs = kGpuBeforeMs;    ///< Smoothed inference time, as recordStats() keeps it.
+    int64_t lastFeedNs = 0;
+    float switchAtS = -1.0f;       ///< When the backend flipped, if it did.
+    int switches = 0;
+
+    float latencyAt(float t) const {
+        return useGpu ? (t < kCrossoverS ? kGpuBeforeMs : kGpuAfterMs) : kCpuMs;
+    }
+
+    bool visibleAt(float t) const {
+        if (t >= kLullFromS && t < kLullToS) {
+            return false;
+        }
+        if (retiming && simulation::SimulatedGame::clockAt(t) < blackoutUntilNs) {
+            return false;
+        }
+        return true;
+    }
+
+    /// Called from the run's sample callback, every millisecond; does its work every 100 ms.
+    void update(simulation::SimulatedGame& game, float t) {
+        const int64_t nowNs = simulation::SimulatedGame::clockAt(t);
+        if (nowNs - lastFeedNs < 100 * simulation::kMs) {
+            return;
+        }
+        lastFeedNs = nowNs;
+        emaMs = emaMs + (latencyAt(t) - emaMs) * 0.05f;
+        if (retiming) {
+            if (nowNs >= blackoutUntilNs) {
+                retiming = false;
+                // The challenger here is always the CPU, steady at 120 ms, against the
+                // incumbent's live latency. (A second re-time never starts in this 30 s
+                // run: the cooldown is 60 s.)
+                if (policy.recordRetimeResult(kCpuMs, emaMs, nowNs)) {
+                    useGpu = false;
+                    switchAtS = t;
+                    ++switches;
+                }
+            }
+            return;
+        }
+        if (!usePolicy) {
+            return;
+        }
+        // Locked: a confirmed or coasting track is being followed.
+        TrackView views[kMaxTracks];
+        const int count = game.tracker().snapshot(nowNs, views, kMaxTracks, true);
+        bool locked = false;
+        for (int i = 0; i < count; ++i) {
+            if (views[i].phase == TrackPhase::kTracked || views[i].phase == TrackPhase::kCoasting) {
+                locked = true;
+                break;
+            }
+        }
+        // The frame age is the inference time plus ~15 ms for the copy, the wait and the
+        // compositor -- the split the Pipeline line shows. It is the same number the
+        // pipeline's recordStats() smooths, so the trigger sees what the phone would.
+        if (policy.shouldRetime(emaMs, emaMs + 15.0f, waitForLull && locked, false, nowNs)) {
+            policy.noteRetime(nowNs);
+            retiming = true;
+            blackoutUntilNs = nowNs + kBlackoutNs;
+        }
+    }
+};
+
+/// How the aim did in the gate scenario: the RMS error and the share of the time the head was
+/// under the crosshair while the GPU was slow (2-12 s) and after the target came back (18-30 s),
+/// how many locks were lost over the whole run, and when the backend flipped, if it did.
+struct GateScore {
+    double rmsBefore = 0.0;
+    double rmsAfter = 0.0;
+    double onHeadBefore = 0.0;
+    double onHeadAfter = 0.0;
+    double lockLosses = 0.0;
+    double switchAtS = -1.0;
+    double switches = 0.0;
+};
+
+/// Runs one gate case with each seed and averages what the aim did. The target strafes at
+/// 400 px/s, the GPU slows from 100 ms to 200 ms at 2 s, and the target is out of view from
+/// 12 s to 18 s -- the lull the switch waits for.
+GateScore runGateCase(bool usePolicy, bool waitForLull, bool startOnCpu) {
+    GateScore total;
+    double switchSum = 0.0;
+    int switched = 0;
+    for (const uint32_t seed : kSeeds) {
+        GateDriver driver;
+        driver.usePolicy = usePolicy;
+        driver.waitForLull = waitForLull;
+        if (startOnCpu) {
+            driver.useGpu = false;
+            driver.emaMs = GateDriver::kCpuMs;
+        }
+        simulation::SimulatedGame::Truth truth;
+        truth.detectionPeriodMs = 100;   // the starting rate, ~10/s on the GPU
+        truth.detectionLatencyMs = 100;
+        truth.noisePx = 3.5f;
+        truth.dropoutRate = 0.10f;
+        truth.cameraPeriodMs = 33;
+        truth.detectionLatencyAt = [&](float t) { return static_cast<int>(driver.latencyAt(t)); };
+        truth.detectionPeriodAt = [&](float t) { return static_cast<int>(driver.latencyAt(t)); };
+        truth.visibleAt = [&](float t) { return driver.visibleAt(t); };
+        simulation::SimulatedGame game(truth, simulation::baseSettings(), strafingLegs(400.0f, 0.5f), seed);
+        double beforeSquares = 0.0;
+        double afterSquares = 0.0;
+        int beforeSamples = 0;
+        int afterSamples = 0;
+        int beforeOnHead = 0;
+        int afterOnHead = 0;
+        const uint64_t lostBefore = game.tracker().lockLost();
+        game.run(30.0f, [&](float t, float errorX, float errorY) {
+            driver.update(game, t);
+            const double distanceSq = static_cast<double>(errorX) * errorX + static_cast<double>(errorY) * errorY;
+            if (t >= 2.0f && t < 12.0f) {
+                beforeSquares += distanceSq;
+                ++beforeSamples;
+                beforeOnHead += distanceSq <= kHeadRadiusPx * kHeadRadiusPx ? 1 : 0;
+            }
+            if (t >= 18.0f) {
+                afterSquares += distanceSq;
+                ++afterSamples;
+                afterOnHead += distanceSq <= kHeadRadiusPx * kHeadRadiusPx ? 1 : 0;
+            }
+        });
+        total.rmsBefore += std::sqrt(beforeSquares / std::max(beforeSamples, 1));
+        total.rmsAfter += std::sqrt(afterSquares / std::max(afterSamples, 1));
+        total.onHeadBefore += 100.0 * beforeOnHead / std::max(beforeSamples, 1);
+        total.onHeadAfter += 100.0 * afterOnHead / std::max(afterSamples, 1);
+        total.lockLosses += static_cast<double>(game.tracker().lockLost() - lostBefore);
+        total.switches += driver.switches;
+        if (driver.switchAtS >= 0.0f) {
+            switchSum += driver.switchAtS;
+            ++switched;
+        }
+    }
+    const double seeds = static_cast<double>(std::size(kSeeds));
+    total.rmsBefore /= seeds;
+    total.rmsAfter /= seeds;
+    total.onHeadBefore /= seeds;
+    total.onHeadAfter /= seeds;
+    total.lockLosses /= seeds;
+    total.switches /= seeds;
+    total.switchAtS = switched > 0 ? switchSum / switched : -1.0;
+    return total;
+}
+
+/// The aim when the GPU slows under the game: four rows. (a) no re-gating, the GPU stays slow
+/// to the end; (b) the gate re-times and switches to the CPU in the lull, so the aim after the
+/// target returns should match the always-CPU row; (b2) the same, but re-timing as soon as the
+/// trigger fires, mid-fight -- the contrast row, showing the lock the lull guard saves;
+/// (c) the CPU throughout, the control. The lull costs one lock in every row.
+void benchGate() {
+    std::printf("\n| re-gating | RMS 2-12 s (GPU slow) | head 2-12 s | RMS 18-30 s (after) | head 18-30 s | locks lost | switched at |\n");
+    std::printf("| --- | ---: | ---: | ---: | ---: | ---: | ---: |\n");
+    const struct Row {
+        const char* name;
+        bool usePolicy;
+        bool waitForLull;
+        bool startOnCpu;
+    } rows[] = {
+        {"(a) no re-gating", false, true, false},
+        {"(b) re-gate, wait for lull", true, true, false},
+        {"(b2) re-gate, no lull guard", true, false, false},
+        {"(c) CPU throughout", false, true, true},
+    };
+    for (const Row& row : rows) {
+        const GateScore score = runGateCase(row.usePolicy, row.waitForLull, row.startOnCpu);
+        char switched[24];
+        if (score.switchAtS < 0.0) {
+            std::snprintf(switched, sizeof(switched), "never");
+        } else {
+            std::snprintf(switched, sizeof(switched), "%.1f s", score.switchAtS);
+        }
+        std::printf("| %-27s | %6.1f px | %5.1f%% | %6.1f px | %5.1f%% | %5.1f | %9s |\n", row.name,
+                    score.rmsBefore, score.onHeadBefore, score.rmsAfter, score.onHeadAfter,
+                    score.lockLosses, switched);
+    }
+}
+
 }  // namespace
 
 /// Runs the step timings, then the simulated cameras, the moving targets and the targets behind cover. With "camera",
-/// "follow", "cover", "trigger", "self" or "scope" only that simulation runs.
+/// "follow", "cover", "trigger", "self", "scope" or "gate" only that simulation runs.
 int main(int argc, char** argv) {
     if (argc > 1 && std::string(argv[1]) == "camera") {
         benchUnknownCamera();
@@ -1097,6 +1306,10 @@ int main(int argc, char** argv) {
         benchScoped();
         return 0;
     }
+    if (argc > 1 && std::string(argv[1]) == "gate") {
+        benchGate();
+        return 0;
+    }
     const int runs = argc > 1 ? std::atoi(argv[1]) : 200;
     std::printf("| step | median (us) | 95th percentile (us) | runs |\n| --- | ---: | ---: | ---: |\n");
     benchColourFinder(runs);
@@ -1112,5 +1325,6 @@ int main(int argc, char** argv) {
     benchTrigger();
     benchSelf();
     benchScoped();
+    benchGate();
     return 0;
 }

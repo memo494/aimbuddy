@@ -201,6 +201,81 @@ float YoloDetector::medianLatencyMs(ncnn::Net& net, const std::function<bool()>&
     return times[times.size() / 2];
 }
 
+RoiFrame YoloDetector::makeProbeFrame() const {
+    // A flat grey picture at the network input size, framed as a capture with the
+    // screen and capture grids the same, so detectOn() runs the full path on it
+    // (preprocess + network + decode) exactly as on a real frame.
+    RoiFrame probe;
+    probe.rgba.assign(static_cast<size_t>(inputSize_) * inputSize_ * 4, 115);
+    for (size_t i = 3; i < probe.rgba.size(); i += 4) {
+        probe.rgba[i] = 255;
+    }
+    probe.roi = {0, 0, inputSize_};
+    probe.geometry = {inputSize_, inputSize_, inputSize_, inputSize_};
+    probe.captureTimeNs = 0;
+    return probe;
+}
+
+float YoloDetector::medianDetectMs(ncnn::Net& net, const RoiFrame& probe,
+                                   const std::function<bool()>& shouldStop) {
+    DetectionBatch batch;
+    for (int i = 0; i < kBenchmarkWarmupRuns; ++i) {
+        if (shouldStop() || !detectOn(net, probe, batch)) {
+            return -1.0f;
+        }
+    }
+    std::vector<float> times;
+    for (int i = 0; i < kBenchmarkTimedRuns; ++i) {
+        if (shouldStop() || !detectOn(net, probe, batch)) {
+            return -1.0f;
+        }
+        times.push_back(batch.inferenceMs);
+    }
+    std::sort(times.begin(), times.end());
+    return times[times.size() / 2];
+}
+
+float YoloDetector::probeChallengerMs(const std::function<bool()>& shouldStop) {
+    if (!loaded_) {
+        return -1.0f;
+    }
+    const Backend challenger = backend_ == Backend::kCpu ? Backend::kVulkan : Backend::kCpu;
+    ncnn::Net* challengerNet = nullptr;
+    if (challenger == Backend::kVulkan) {
+        if (!gpuLoaded_) {
+            // The GPU net was cleared after a failed agreement check, or never
+            // loaded: loading it takes seconds, as at startup, and a stop leaves
+            // it loaded for the next re-time.
+            if (ncnn::get_gpu_count() <= 0 || ncnn::get_gpu_info().type() == kGpuTypeCpu) {
+                return -1.0f;
+            }
+            applyCommonOptions(gpuNet_.opt);
+            gpuNet_.opt.use_vulkan_compute = true;
+            gpuNet_.set_vulkan_device(ncnn::get_default_gpu_index());
+            gpuLoaded_ = loadNet(gpuNet_, paramPath_.c_str(), binPath_.c_str());
+            if (!gpuLoaded_) {
+                gpuNet_.clear();
+                return -1.0f;
+            }
+        }
+        challengerNet = &gpuNet_;
+    } else {
+        challengerNet = &cpuNet_;
+    }
+    const float challengerMs = medianDetectMs(*challengerNet, makeProbeFrame(), shouldStop);
+    if (challengerMs <= 0.0f) {
+        return -1.0f;
+    }
+    if (challenger == Backend::kVulkan && !gpuAnswersLikeCpu()) {
+        // Fast and wrong is no use, as at startup: the net is cleared, so the
+        // next re-time pays a full reload for it.
+        gpuNet_.clear();
+        gpuLoaded_ = false;
+        return -1.0f;
+    }
+    return challengerMs;
+}
+
 bool YoloDetector::useBackend(Backend backend) {
     if (!loaded_) {
         return false;
@@ -300,6 +375,10 @@ bool YoloDetector::detect(const RoiFrame& frame, DetectionBatch& batch) {
     if (!loaded_ || active_ == nullptr) {
         return false;
     }
+    return detectOn(*active_, frame, batch);
+}
+
+bool YoloDetector::detectOn(ncnn::Net& net, const RoiFrame& frame, DetectionBatch& batch) {
     const int side = frame.roi.side;
     if (side <= 0 || frame.rgba.size() < static_cast<size_t>(side) * static_cast<size_t>(side) * 4) {
         return false;
@@ -314,7 +393,7 @@ bool YoloDetector::detect(const RoiFrame& frame, DetectionBatch& batch) {
     input.substract_mean_normalize(kMean, kScale);
 
     ncnn::Mat output;
-    if (!runOnce(*active_, input, output) || output.empty() || output.elempack != 1 ||
+    if (!runOnce(net, input, output) || output.empty() || output.elempack != 1 ||
         output.elemsize != sizeof(float)) {
         return false;
     }

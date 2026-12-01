@@ -77,6 +77,8 @@ public:
         std::function<void(std::vector<Detection>*)> filterDetections{};   ///< Detections are passed through this before they reach the tracker, when set: the pipeline's own-character filter lives here, so a simulated game can judge the same rule the app applies.
         float strayRate = 0.0f;                                  ///< Chance, per frame, of one more false box that appears in that frame only.
         std::function<float(float)> gainAt{};   ///< True gain at a time in seconds; empty means the constant `gain`.
+        std::function<int(float)> detectionLatencyAt{};   ///< Detection latency in ms at a time in seconds; empty means the constant `detectionLatencyMs`.
+        std::function<int(float)> detectionPeriodAt{};   ///< Time between detector frames in ms at a time in seconds; empty means the constant `detectionPeriodMs`.
         std::function<float(float)> zoomAt{};   ///< How much bigger the target's box is at a time in seconds; empty means 1.
         std::function<bool(float)> scopedAt{};  ///< Whether the player is scoped at a time in seconds; empty means never.
         int cameraPeriodMs = 0;                                  ///< Time between measurements of the scene's slide on their own; 0 measures it with the detector's frames.
@@ -109,6 +111,7 @@ public:
     /// Runs for `seconds`; calls onSample(tSeconds, errorX, errorY) once a millisecond.
     void run(float seconds, const std::function<void(float, float, float)>& onSample) {
         const int64_t steps = static_cast<int64_t>(seconds * 1000.0f);
+        nextDetectMs_ = 0;
         for (int64_t ms = 0; ms < steps; ++ms) {
             const int64_t nowNs = (ms + kStartMs) * kMs;
             const float secondsNow = static_cast<float>(ms) * 0.001f;
@@ -116,6 +119,11 @@ public:
             // player scopes in, and the assist is told about the scope when scopedAt says so.
             gainNow_ = truth_.gainAt ? truth_.gainAt(secondsNow) : truth_.gain;
             zoomNow_ = truth_.zoomAt ? truth_.zoomAt(secondsNow) : 1.0f;
+            // The detector's latency and rate may step too, when the load on the phone changes.
+            latencyNowMs_ = truth_.detectionLatencyAt ? truth_.detectionLatencyAt(secondsNow)
+                                                      : truth_.detectionLatencyMs;
+            periodNowMs_ = truth_.detectionPeriodAt ? truth_.detectionPeriodAt(secondsNow)
+                                                    : truth_.detectionPeriodMs;
             if (truth_.scopedAt) {
                 const bool scoped = truth_.scopedAt(secondsNow);
                 if (scoped != scoped_) {
@@ -124,8 +132,9 @@ public:
                 }
             }
             applyDueCameraMotion(nowNs);
-            if (ms % truth_.detectionPeriodMs == 0) {
+            if (ms >= nextDetectMs_) {
                 captureFrame(nowNs);
+                nextDetectMs_ = ms + std::max(periodNowMs_, 1);
             }
             if (truth_.cameraPeriodMs > 0 && ms >= nextCameraMs_) {
                 captureCameraFrame(nowNs);
@@ -343,7 +352,7 @@ private:
         aimPointOnScreen(&x, &y);
         PendingFrame frame;
         frame.captureNs = nowNs;
-        frame.deliverNs = nowNs + truth_.detectionLatencyMs * kMs;
+        frame.deliverNs = nowNs + latencyNowMs_ * kMs;
         const float seconds = static_cast<float>(nowNs - kStartMs * kMs) * 1e-9f;
         const bool inView = !truth_.visibleAt || truth_.visibleAt(seconds);
         const bool present = random_.uniform() > truth_.dropoutRate && inView;
@@ -487,6 +496,9 @@ private:
     float handSpeedX_ = 0.0f;
     float handSpeedY_ = 0.0f;
     int64_t nextCameraMs_ = 0;
+    int64_t nextDetectMs_ = 0;   ///< When the next detector frame is captured, in ms into the run.
+    int latencyNowMs_ = 0;       ///< Detection latency in effect this millisecond, from detectionLatencyAt or detectionLatencyMs.
+    int periodNowMs_ = 0;        ///< Time between detector frames in effect this millisecond, from detectionPeriodAt or detectionPeriodMs.
     int64_t lastCameraFrameNs_ = 0;
     float lastCameraFrameX_ = 0, lastCameraFrameY_ = 0;
     float assistTravelPx_ = 0;
