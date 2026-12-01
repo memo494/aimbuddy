@@ -64,6 +64,12 @@ public:
     /// capture thread does per frame, so this is the capture stage's own cost in the frame's age.
     float lastCopyMs() const { return lastCopyMs_.load(std::memory_order_relaxed); }
 
+    /// The frame clock the capture decided on (CLOCK_MONOTONIC or CLOCK_BOOTTIME), or Unknown
+    /// before the first frames decide it. Read from the pipeline thread for the session log.
+    FrameClock::Source frameClockSource() const {
+        return static_cast<FrameClock::Source>(decidedClockSource_.load(std::memory_order_relaxed));
+    }
+
     LatestMailbox<RoiFrame>& mailbox() { return mailbox_; }
     const LatestMailbox<RoiFrame>& mailbox() const { return mailbox_; }
 
@@ -79,6 +85,7 @@ private:
     FrameClock frameClock_;                 ///< Puts frame timestamps on the steady clock; capture thread only.
     bool loggedFrameClock_ = false;         ///< The first frame's raw stamp and both clocks were logged.
     FrameClock::Source loggedSource_ = FrameClock::Source::Unknown;
+    std::atomic<int> decidedClockSource_{static_cast<int>(FrameClock::Source::Unknown)};  ///< Decided clock, mirrored for the pipeline thread.
 };
 
 }  // namespace aimbuddy

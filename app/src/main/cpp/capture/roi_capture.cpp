@@ -32,6 +32,7 @@ void RoiCapture::configure(const CaptureGeometry& geometry) {
     frameClock_.reset();
     loggedFrameClock_ = false;
     loggedSource_ = FrameClock::Source::Unknown;
+    decidedClockSource_.store(static_cast<int>(FrameClock::Source::Unknown), std::memory_order_relaxed);
 }
 
 void RoiCapture::setScreenSize(int width, int height) {
@@ -113,6 +114,7 @@ bool RoiCapture::ingest(AHardwareBuffer* buffer, int64_t imageTimestampNs) {
     if (frameClock_.source() != loggedSource_) {
         LOGI("Frame timestamps are on %s", sourceName(frameClock_.source()));
         loggedSource_ = frameClock_.source();
+        decidedClockSource_.store(static_cast<int>(loggedSource_), std::memory_order_relaxed);
     }
     frame.roi = roi;
     frame.geometry = geometry;

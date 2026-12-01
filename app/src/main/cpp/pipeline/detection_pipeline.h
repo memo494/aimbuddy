@@ -277,6 +277,7 @@ private:
     std::atomic<const char*> backend_{""};
     std::atomic<int64_t> lastBatchNs_{0};   ///< When the newest result came; read by stats() from another thread.
     int64_t lastLogNs_ = 0;
+    FrameClock::Source loggedSessionClockSource_ = FrameClock::Source::Unknown;  ///< Frame clock already written to the session log; pipeline thread only.
 
     /// The session log: the last few minutes of Pipeline lines, newest last. Written on the
     /// pipeline thread, read from the UI thread when the player exports it.
