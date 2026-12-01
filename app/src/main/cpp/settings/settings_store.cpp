@@ -77,6 +77,10 @@ void visitFields(Settings_& s, Visitor&& visit) {
     visit("learnedGainY", s.learnedGainY);
     visit("learnedDelayMs", s.learnedDelayMs);
     visit("learnedConfidence", s.learnedConfidence);
+    visit("learnedScopedGainX", s.learnedScopedGainX);
+    visit("learnedScopedGainY", s.learnedScopedGainY);
+    visit("learnedScopedDelayMs", s.learnedScopedDelayMs);
+    visit("learnedScopedConfidence", s.learnedScopedConfidence);
     visit("anchorX", s.anchorX);
     visit("anchorY", s.anchorY);
     visit("anchorRadius", s.anchorRadius);
@@ -231,6 +235,10 @@ void Settings::clamp() {
     learnedGainY = learnedGainY > 0.0f ? clampTo(learnedGainY, 0.15f, 40.0f) : 0.0f;
     learnedDelayMs = clampTo(learnedDelayMs, 0.0f, 250.0f);
     learnedConfidence = clampTo(learnedConfidence, 0.0f, 1.0f);
+    learnedScopedGainX = learnedScopedGainX > 0.0f ? clampTo(learnedScopedGainX, 0.15f, 40.0f) : 0.0f;
+    learnedScopedGainY = learnedScopedGainY > 0.0f ? clampTo(learnedScopedGainY, 0.15f, 40.0f) : 0.0f;
+    learnedScopedDelayMs = clampTo(learnedScopedDelayMs, 0.0f, 250.0f);
+    learnedScopedConfidence = clampTo(learnedScopedConfidence, 0.0f, 1.0f);
     anchorX = clampTo(anchorX, 0.05f, 0.95f);
     anchorY = clampTo(anchorY, 0.05f, 0.95f);
     anchorRadius = clampTo(anchorRadius, 50.0f, 500.0f);

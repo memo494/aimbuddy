@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "../core/output_agreement.h"
+#include "../core/scope_detect.h"
 #include "../utils/logger.h"
 
 namespace aimbuddy {
@@ -23,6 +24,11 @@ constexpr float kStatsSmoothing = 0.05f;
 /// often enough that the newest reading is never more than a frame or two old when a box is drawn, and cheap enough
 /// not to take much from the game.
 constexpr int64_t kCameraLookIntervalNs = 30'000'000;
+
+/// How often the picture is checked for a scope: scoping in and out takes a second or so, and the
+/// check reads a few thousand pixels of a frame already in hand, so once a second is plenty and
+/// costs nothing.
+constexpr int64_t kScopeCheckIntervalNs = 1'000'000'000;
 
 /// How often debug builds print the statistics to the log.
 constexpr int64_t kStatsLogIntervalNs = 5'000'000'000;
@@ -311,6 +317,14 @@ void DetectionPipeline::measureCameraMotion(const RoiFrame& frame) {
         return;
     }
     std::lock_guard<std::mutex> lock(motionMutex_);
+    // Whether the player is looking through a scope, read from the picture once a second: the
+    // scope's dark ring and reticle (see scope_detect.h). The camera answers the finger
+    // differently scoped, so the motion keeps a learned gain per state and switches on this.
+    // It runs even when this frame is too soon after the last look to measure a slide from.
+    if (frame.captureTimeNs - lastScopeCheckNs_ >= kScopeCheckIntervalNs) {
+        lastScopeCheckNs_ = frame.captureTimeNs;
+        cameraMotion_->setScoped(looksScoped(frame.rgba.data(), frame.roi.side));
+    }
     const float limit = maxRate_.load(std::memory_order_relaxed);
     const int64_t intervalNs = std::max(kCameraLookIntervalNs, limit > 0.0f ? static_cast<int64_t>(1e9f / limit) : int64_t{0});
     // A frame stamped no later than the last one looked at cannot be placed after it: after a stall one frame takes
@@ -641,9 +655,18 @@ void DetectionPipeline::recordStats(const DetectionBatch& batch, int64_t finishe
             }
             if (frames > 0) {
                 const CameraResponse response = cameraMotion_->response();
-                LOGI("Camera: scene slid %.1f px a look on average (measurement quality %.2f, %d looks, %.1f ms each, %.1f ms at most); response gain %.2f/%.2f, delay %.0f ms, confidence %.2f",
+                const CameraMotion::LearnedResponses learned = cameraMotion_->learnedResponses();
+                char scopedText[96] = "";
+                if (learned.scopedConfidence > 0.0f) {
+                    std::snprintf(scopedText, sizeof(scopedText), "; scoped gain %.2f/%.2f%s",
+                                  learned.scoped.gainX, learned.scoped.gainY,
+                                  cameraMotion_->isScoped() ? " (in use)" : "");
+                } else if (cameraMotion_->isScoped()) {
+                    std::snprintf(scopedText, sizeof(scopedText), "; looking through a scope");
+                }
+                LOGI("Camera: scene slid %.1f px a look on average (measurement quality %.2f, %d looks, %.1f ms each, %.1f ms at most); response gain %.2f/%.2f, delay %.0f ms, confidence %.2f%s",
                      slidePx, quality, frames, lookMs, worstLookMs, response.gainX, response.gainY, response.delayS * 1000.0f,
-                     cameraMotion_->confidence());
+                     cameraMotion_->confidence(), scopedText);
             }
         }
 #endif

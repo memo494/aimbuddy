@@ -115,6 +115,9 @@ void AimLoop::run() {
         if (first.learnCamera && first.hasLearned) {
             motion_->seed(first.learned, first.learnedConfidence);
         }
+        if (first.learnCamera && first.hasLearnedScoped) {
+            motion_->seedScoped(first.learnedScoped, first.learnedScopedConfidence);
+        }
     }
 
     int64_t nextNs = steadyNowNs();
@@ -164,7 +167,8 @@ void AimLoop::reportLearned(int64_t nowNs) {
         return;
     }
     lastLearnedReportNs_ = nowNs;
-    learnedSink_(motion_->response(), motion_->confidence());
+    const CameraMotion::LearnedResponses learned = motion_->learnedResponses();
+    learnedSink_(learned.hipfire, learned.hipfireConfidence, learned.scoped, learned.scopedConfidence);
 }
 
 void AimLoop::syncDisplayWithHelper() {

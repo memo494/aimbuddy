@@ -76,6 +76,9 @@ public:
         std::vector<FalseBox> falseBoxes{};                       ///< Boxes the detector reports that are not the target.
         std::function<void(std::vector<Detection>*)> filterDetections{};   ///< Detections are passed through this before they reach the tracker, when set: the pipeline's own-character filter lives here, so a simulated game can judge the same rule the app applies.
         float strayRate = 0.0f;                                  ///< Chance, per frame, of one more false box that appears in that frame only.
+        std::function<float(float)> gainAt{};   ///< True gain at a time in seconds; empty means the constant `gain`.
+        std::function<float(float)> zoomAt{};   ///< How much bigger the target's box is at a time in seconds; empty means 1.
+        std::function<bool(float)> scopedAt{};  ///< Whether the player is scoped at a time in seconds; empty means never.
         int cameraPeriodMs = 0;                                  ///< Time between measurements of the scene's slide on their own; 0 measures it with the detector's frames.
         int cameraLatencyMs = 8;                                 ///< From such a frame to its measurement being ready.
         int cameraJitterMs = 0;                                  ///< Such frames come this much earlier or later than their period says, evenly.
@@ -108,6 +111,18 @@ public:
         const int64_t steps = static_cast<int64_t>(seconds * 1000.0f);
         for (int64_t ms = 0; ms < steps; ++ms) {
             const int64_t nowNs = (ms + kStartMs) * kMs;
+            const float secondsNow = static_cast<float>(ms) * 0.001f;
+            // What the game is doing at this instant: the gain and the box size may step when the
+            // player scopes in, and the assist is told about the scope when scopedAt says so.
+            gainNow_ = truth_.gainAt ? truth_.gainAt(secondsNow) : truth_.gain;
+            zoomNow_ = truth_.zoomAt ? truth_.zoomAt(secondsNow) : 1.0f;
+            if (truth_.scopedAt) {
+                const bool scoped = truth_.scopedAt(secondsNow);
+                if (scoped != scoped_) {
+                    motion_.setScoped(scoped);
+                    scoped_ = scoped;
+                }
+            }
             applyDueCameraMotion(nowNs);
             if (ms % truth_.detectionPeriodMs == 0) {
                 captureFrame(nowNs);
@@ -262,7 +277,7 @@ private:
     /// Centre of the target's box as it appears on screen at the current moment.
     void targetCenterOnScreen(float* x, float* y) const {
         aimPointOnScreen(x, y);
-        *y += 0.4f * kBoxHeight;
+        *y += 0.4f * kBoxHeight * zoomNow_;
     }
 
     void applyDueCameraMotion(int64_t nowNs) {
@@ -336,12 +351,14 @@ private:
         frame.cameraY = cameraY_;
         Detection target;
         const float score = static_cast<float>(0.5 + 0.45 * random_.uniform());
+        const float boxWidth = kBoxWidth * zoomNow_;
+        const float boxHeight = kBoxHeight * zoomNow_;
         const float cx = x + static_cast<float>(random_.gaussian(truth_.noisePx));
-        const float cy = y + 0.4f * kBoxHeight + static_cast<float>(random_.gaussian(truth_.noisePx));
-        target.x = cx - kBoxWidth * 0.5f;
-        target.y = cy - kBoxHeight * 0.5f;
-        target.width = kBoxWidth * static_cast<float>(1.0 + random_.gaussian(0.04));
-        target.height = kBoxHeight * static_cast<float>(1.0 + random_.gaussian(0.04));
+        const float cy = y + 0.4f * boxHeight + static_cast<float>(random_.gaussian(truth_.noisePx));
+        target.x = cx - boxWidth * 0.5f;
+        target.y = cy - boxHeight * 0.5f;
+        target.width = boxWidth * static_cast<float>(1.0 + random_.gaussian(0.04));
+        target.height = boxHeight * static_cast<float>(1.0 + random_.gaussian(0.04));
         if (truth_.shownShareAt) {
             // Low cover hides the body from the feet up: the box keeps its top edge and covers what is left in view.
             target.height *= std::clamp(truth_.shownShareAt(seconds), 0.05f, 1.0f);
@@ -444,9 +461,9 @@ private:
             const float dy = out.y - fingerY_;
             fingerX_ = out.x;
             fingerY_ = out.y;
-            // The scene slides the opposite way to the finger, by the TRUE gain.
-            pending_.push_back({nowNs + static_cast<int64_t>(truth_.delayS * 1e9f), -truth_.gain * dx, -truth_.gain * dy});
-            assistTravelPx_ += truth_.gain * std::hypot(dx, dy);
+            // The scene slides the opposite way to the finger, by the TRUE gain at this instant.
+            pending_.push_back({nowNs + static_cast<int64_t>(truth_.delayS * 1e9f), -gainNow_ * dx, -gainNow_ * dy});
+            assistTravelPx_ += gainNow_ * std::hypot(dx, dy);
             if (dx * lastDx_ < 0.0f) {
                 ++reversals_;
             }
@@ -474,6 +491,9 @@ private:
     float lastCameraFrameX_ = 0, lastCameraFrameY_ = 0;
     float assistTravelPx_ = 0;
     float worldX_ = 0, worldY_ = 0, cameraX_ = 0, cameraY_ = 0;
+    float gainNow_ = 1.5f;   ///< The true gain at this instant (steps when the player scopes in).
+    float zoomNow_ = 1.0f;   ///< How much bigger the target's box is at this instant (the zoom).
+    bool scoped_ = false;    ///< Whether the assist has been told the player is scoped.
     float fingerX_ = 0, fingerY_ = 0, lastDx_ = 0;
     int reversals_ = 0;
     int touches_ = 0;
