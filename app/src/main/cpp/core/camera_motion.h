@@ -23,6 +23,13 @@ namespace aimbuddy {
  *
  * It also learns the response (see ResponseEstimator) and hands out the best current figures.
  *
+ * The response is kept twice over: once for aiming without a scope and once for aiming through
+ * one. Looking through a scope changes how far the scene slides per finger pixel, so one learned
+ * gain cannot serve both — after scoping in, a single gain has to be re-learned blind over a few
+ * seconds, and the aim lags or swings for all of them. Each state keeps its own learned response
+ * and its own estimator, and switching between them is immediate: the scoped gain the last
+ * scope-in taught is the one the next scope-in starts from.
+ *
  * Safe to use from several threads.
  */
 class CameraMotion final : public EgoMotion {
@@ -32,13 +39,18 @@ public:
     /**
      * Sets the figures to use before the camera has been measured, and whether to measure at all.
      * With learning off the prior is used as is, for a player who set the numbers by hand.
+     * The prior starts both states: the scoped one has nothing of its own until it is measured.
      */
     void setPrior(const CameraResponse& prior, bool learn);
 
     /// Starts from figures learned in an earlier run, trusted as much as `confidence` says (0 to 1).
     void seed(const CameraResponse& earlier, float confidence);
 
+    /// The same, for the scoped state: figures an earlier run learned while looking through a scope.
+    void seedScoped(const CameraResponse& earlier, float confidence);
+
     /// The response to plan with: the measured one when it can be trusted, the prior otherwise.
+    /// It is the response of the state in use — hipfire, or scoped after setScoped(true).
     CameraResponse response() const;
 
     /// 0 to 1: how far response() can be trusted.
@@ -47,13 +59,33 @@ public:
     /// True once the camera has been measured in this run or seeded from an earlier one.
     bool hasLearned() const;
 
+    /**
+     * Says whether the player is looking through a scope. Switching states is immediate: each
+     * state keeps the response it learned, so scoping in again starts from the scoped gain the
+     * last scope-in taught instead of re-learning from the hipfire one. Switching to a state
+     * that has never learned anything uses the prior until it is measured.
+     */
+    void setScoped(bool scoped);
+    bool isScoped() const;
+
+    /// What each state has learned so far, and how far each can be trusted (0 when a state has
+    /// never been measured or seeded, so its figures are only the prior and must not be kept).
+    struct LearnedResponses {
+        CameraResponse hipfire;
+        float hipfireConfidence = 0.0f;
+        CameraResponse scoped;
+        float scopedConfidence = 0.0f;
+    };
+    LearnedResponses learnedResponses() const;
+
     /// Notes that the assist moved its finger by (dx, dy) pixels, evenly between sentNs and sentNs + spreadNs.
     void recordFinger(int64_t sentNs, int64_t spreadNs, float dx, float dy);
 
     /**
      * Adds the slide of the scene measured between two captured frames, in screen pixels.
      * `quality` (0 to 1) says how far to trust it; a measurement that is too poor is replaced by
-     * what the response predicts, so the record never has gaps.
+     * what the response predicts, so the record never has gaps. The sample teaches the estimator
+     * of the state in use, so hipfire measurements never move the scoped gain and the reverse.
      */
     void addMeasurement(int64_t fromNs, int64_t toNs, float dx, float dy, float quality);
 
@@ -102,17 +134,26 @@ private:
     void playerMomentum(int64_t seenUntilNs, int64_t fromNs, int64_t toNs, float* dx, float* dy) const;
     void adopt(const ResponseEstimator::Estimate& estimate);
 
+    /// What one state — hipfire (0) or scoped (1) — has learned about the camera's answer.
+    struct State {
+        CameraResponse current;       ///< The response to plan with in this state.
+        ResponseEstimator estimator;  ///< What this state's measurements have taught so far.
+        bool hasLearned = false;      ///< True once this state was measured or seeded in this run.
+        float confidence = 0.0f;      ///< 0 to 1: how far this state's response can be trusted.
+        int64_t lastEstimateNs = 0;   ///< When this state's estimate was last looked at.
+    };
+
+    /// Starts one state from figures learned in an earlier run. The caller must hold mutex_.
+    static void seedState(State& state, const CameraResponse& earlier, float confidence, bool invertY);
+
     mutable std::mutex mutex_;
     FingerLog fingers_;
     MeasuredMotion measured_;
-    ResponseEstimator estimator_;
 
     CameraResponse prior_;
-    CameraResponse current_;
+    State states_[2];   ///< 0 hipfire, 1 scoped.
+    int active_ = 0;    ///< Which state's response is in use.
     bool learn_ = true;
-    bool hasLearned_ = false;
-    float confidence_ = 0.0f;
-    int64_t lastEstimateNs_ = 0;
 };
 
 }  // namespace aimbuddy
