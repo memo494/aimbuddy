@@ -24,6 +24,28 @@
       }
     },
     {
+      "id": "aimbuddy-general-v3",
+      "title": "AimBuddy General 3",
+      "description": "General 3: YOLO26n trained on PUBG Mobile (ready pictures + labelled gameplay video squares), 3 classes body/head/self, 256 px input.",
+      "author": "AimBuddy",
+      "version": 1,
+      "param": {
+        "path": "aimbuddy-general-v3/model.param",
+        "size": 26381,
+        "sha256": "4034f2c3527f624b7d762cf96471fd31bde06b0e87dbaf3efa6dc058c47bf8d2"
+      },
+      "bin": {
+        "path": "aimbuddy-general-v3/model.bin",
+        "size": 9577420,
+        "sha256": "615d1346c8b12df28c9342fdd94b91ee225059267ae0879f0d8ee0e23b70ce13"
+      },
+      "profile": {
+        "path": "aimbuddy-general-v3/model.json",
+        "size": 305,
+        "sha256": "99dc8d0b4d2fb5638d675a4ada676c11c4991aa1ebfb402ab3f15aa4e5ebe783"
+      }
+    },
+    {
       "id": "pubg-mobile-v26n",
       "title": "PUBG Mobile YOLO26n",
       "description": "Player detector trained on PUBG Mobile captures. Float32, 640-pixel input, end-to-end NMS output.",

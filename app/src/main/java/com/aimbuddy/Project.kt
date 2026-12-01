@@ -18,6 +18,7 @@ object Project {
     /** The page of those releases, where a person downloads one by hand. */
     const val RELEASES_PAGE_URL = "$URL/releases"
 
-    /** Where the model store's files are served from: the project's `model` folder. */
-    const val STORE_URL = "https://raw.githubusercontent.com/$OWNER/$REPOSITORY/$BRANCH/model"
+    /** Where the model store's files are served from: this fork's `model` folder, which carries General 3 (the upstream repo cannot receive it). Releases and links still point at the upstream project above. */
+    const val STORE_OWNER = "memo494"
+    const val STORE_URL = "https://raw.githubusercontent.com/$STORE_OWNER/$REPOSITORY/$BRANCH/model"
 }
