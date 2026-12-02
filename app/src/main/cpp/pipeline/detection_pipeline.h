@@ -132,6 +132,12 @@ public:
     /// of their own (see suppressOwnCharacter_).
     void setIgnoreOwnCharacter(bool on) { ignoreOwnCharacter_.store(on, std::memory_order_relaxed); }
 
+    /// The player's "ignore teammates" setting; leaves out detections with a teammate's green
+    /// marker above their head. Thread safe. Unlike the own-character rule it is not gated on
+    /// the model having an ignore class: the ignore class only suppresses bodies, never heads,
+    /// and the marker check covers both.
+    void setIgnoreTeammates(bool on) { ignoreTeammates_.store(on, std::memory_order_relaxed); }
+
     /// The most detections a second to run, for when the phone is getting hot. Zero or less lifts the limit. Thread safe.
     /// The camera is looked at no more often than that either.
     void setMaxRate(float perSecond) {
@@ -253,6 +259,7 @@ private:
     std::atomic<bool> running_{false};
     std::atomic<float> confidence_{0.5f};
     std::atomic<bool> ignoreOwnCharacter_{true};
+    std::atomic<bool> ignoreTeammates_{true};
     /// The loaded model has no ignore class, so detections where the player's own character
     /// stands are left out before they reach the tracker. Set when the profile changes, while
     /// stopped; read on the pipeline thread.
