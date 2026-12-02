@@ -44,6 +44,7 @@ void visitFields(Settings_& s, Visitor&& visit) {
     visit("confidence", s.confidence);
     visit("detectionZoneRadius", s.detectionZoneRadius);
     visit("ignoreOwnCharacter", s.ignoreOwnCharacter);
+    visit("ignoreTeammates", s.ignoreTeammates);
     visit("detector", s.detector);
     visit("colourLearned", s.colourLearned);
     visit("colourHue", s.colourHue);

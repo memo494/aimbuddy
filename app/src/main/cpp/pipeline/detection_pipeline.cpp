@@ -8,6 +8,7 @@
 
 #include "../core/output_agreement.h"
 #include "../core/scope_detect.h"
+#include "../core/teammate_marker.h"
 #include "../utils/logger.h"
 
 namespace aimbuddy {
@@ -849,6 +850,33 @@ void DetectionPipeline::run() {
                                               ? activeTfliteDetector()->detect(*frame, batch)
                                               : detector_.detect(*frame, batch));
 #endif
+        // A teammate's green disc sits above their head in the picture itself; a model with no
+        // teammate class reports a teammate as an enemy, and the aim would lock onto them.
+        // Detections with a disc above their head never reach the tracker. This must run before
+        // endRead() below: it reads the frame's pixels, and endRead() gives the slot back to the
+        // capture thread. Skipped when the screen size is not known yet: with no scale factor,
+        // the boxes cannot be mapped onto the frame's pixels.
+        if (ignoreTeammates_.load(std::memory_order_relaxed) && detected) {
+            const CaptureGeometry geometry = capture_.geometry();
+            const float screenPerCapture = geometry.screenPerCapture();
+            if (geometry.isValid() && screenPerCapture > 0.0f && frame->roi.side > 0) {
+                int kept = 0;
+                for (int i = 0; i < batch.count; ++i) {
+                    const Detection& detection = batch.detections[i];
+                    const TeammateMarkerBox box{
+                        detection.x / screenPerCapture - static_cast<float>(frame->roi.x),
+                        detection.y / screenPerCapture - static_cast<float>(frame->roi.y),
+                        detection.width / screenPerCapture,
+                        detection.height / screenPerCapture,
+                    };
+                    const bool isHead = profile_.roleOf(detection.classId) == ClassRole::kHead;
+                    if (!hasTeammateMarker(frame->rgba.data(), frame->roi.side, box, isHead)) {
+                        batch.detections[kept++] = detection;
+                    }
+                }
+                batch.count = kept;
+            }
+        }
         capture_.mailbox().endRead();  // the pixels are consumed; let the capture thread reuse the slot
         if (!detected) {
             continue;

@@ -328,6 +328,7 @@ private fun DetectionGroup(settings: SettingsView, actions: SettingsActions) {
             )
         }
         toggleRow("ignoreOwnCharacter", R.string.s_ignore_own, true, settings, actions, subtitle = R.string.s_ignore_own_subtitle)
+        toggleRow("ignoreTeammates", R.string.s_ignore_teammates, true, settings, actions, subtitle = R.string.s_ignore_teammates_subtitle)
     }
 }
 
