@@ -47,6 +47,33 @@ constexpr float kMaxDelayS = 0.2f;
 /// How far a new confidence reading pulls the stored one.
 constexpr float kConfidencePull = 0.3f;
 
+/// A declared gain step forgets this share of the active state's estimator statistics: the old
+/// sums still count for something, so a false alarm costs a damped estimate rather than an
+/// empty one, but little enough that a few new samples outweigh them. Zero forgets everything:
+/// the estimate then re-learns from the new samples alone, which is what makes a step settle
+/// fast — the faded sums of a soft forget hold the fit back for many samples after the step,
+/// and the delay, which a gain step does not change, is re-found from the new samples in a few
+/// looks because its contrast is sharp. The confidence floor (see CameraMotion) is what keeps
+/// a false alarm cheap, not a damped estimate.
+constexpr double kStepForgetFactor = 0.0;
+
+/// At most one step reset per state in this long: after a reset the first rebuilt estimates are
+/// noisy, and without a cooldown they could declare another step straight away.
+constexpr int64_t kStepCooldownNs = 1'000'000'000;
+
+/// Samples the estimator must rebuild after a step reset before its confidence is trusted
+/// again on its own: the same four the estimator needs before an estimate can be fully trusted,
+/// plus the looks the aim needs to get through the reversal just after the reset — the
+/// confidence hold (see adopt) must last until the gain has settled, not just until the fit
+/// has four samples.
+constexpr int kStepRebuildSamples = 12;
+
+/// How far confidence is pulled down by a step reset, and the floor it is held at while the
+/// estimator rebuilds: the travel cap is (8 + 300 * confidence^3) at full visibility, so 0.55
+/// keeps about 58 px of travel in flight through a reset instead of collapsing to 8 px.
+constexpr float kStepConfidenceKeep = 0.7f;
+constexpr float kStepConfidenceFloor = 0.55f;
+
 /// The player's own turn is carried on past the newest frame at the rate it had over the last stretch
 /// of whole frames reaching back this far (but no longer than the second value, when frames are
 /// rare), fading with this time constant, and only when frames covering this share of the stretch
@@ -89,6 +116,8 @@ void CameraMotion::setPrior(const CameraResponse& prior, bool learn) {
     if (learn != learn_) {
         for (State& state : states_) {
             state.hasLearned = false;
+            state.relearningAfterStep = false;
+            state.lastStepNs = 0;
         }
         learn_ = learn;
     }
@@ -111,6 +140,8 @@ void CameraMotion::seedState(State& state, const CameraResponse& earlier, float 
     // sensitivity or the scene may differ), so the figures start out only as trusted as a guess.
     state.confidence = std::clamp(confidence, 0.0f, kPriorConfidence);
     state.hasLearned = true;
+    state.relearningAfterStep = false;
+    state.lastStepNs = 0;
 }
 
 void CameraMotion::seed(const CameraResponse& earlier, float confidence) {
@@ -131,6 +162,16 @@ CameraResponse CameraMotion::response() const {
 float CameraMotion::confidence() const {
     std::lock_guard<std::mutex> lock(mutex_);
     return states_[active_].confidence;
+}
+
+uint64_t CameraMotion::gainStepResets() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return states_[0].stepResets + states_[1].stepResets;
+}
+
+int64_t CameraMotion::lastGainStepNs() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return lastGainStepNs_;
 }
 
 bool CameraMotion::hasLearned() const {
@@ -196,6 +237,29 @@ void CameraMotion::addMeasurement(int64_t fromNs, int64_t toNs, float dx, float 
     // and scoped measurements never move the hipfire one.
     State& state = states_[active_];
     state.estimator.addSample(fingers_, {fromNs, toNs, dx, dy, quality});
+    // A gain step the picture detector missed — a red-dot sight, a sensitivity change, a stored
+    // gain that was wrong — shows up as consecutive samples misfitting the gain in use. Forget
+    // this state's statistics fast so the estimate can re-learn, but never jump the gain itself:
+    // it travels to the new value at the stepped adopt rate, as after any re-learn. Only a
+    // state that has learned can be contradicted, only the state in use is touched, and at most
+    // one reset per second per state, so noisy first estimates cannot re-trigger in a loop.
+    if (state.hasLearned && state.estimator.stepSuspected() &&
+        (state.lastStepNs == 0 || toNs - state.lastStepNs >= kStepCooldownNs)) {
+        state.estimator.forgetFast(kStepForgetFactor);
+        // RETUNE E5: the confidence the state held before the reset is saved, so adopt can
+        // hold it through the rebuild (see adopt) instead of pulling it down. The brief's
+        // pull-down (0.7x, floored at 0.55) throttles the travel cap to ~98 px at the reversal
+        // just after the reset, exactly when the aim needs the most travel — and the gain
+        // error itself limits the overshoot, because the gain just after a reset is too high
+        // (1.42 for a true 0.75), so the controller under-moves rather than over-moves.
+        state.confidenceBeforeStep = state.confidence;
+        state.confidence = std::max(kStepConfidenceFloor, state.confidence * kStepConfidenceKeep);
+        state.lastEstimateNs = 0;   // look at the rebuilt estimate at once
+        state.lastStepNs = toNs;
+        ++state.stepResets;
+        state.relearningAfterStep = true;
+        lastGainStepNs_ = toNs;
+    }
     if (toNs - state.lastEstimateNs >= kEstimateEveryNs) {
         state.lastEstimateNs = toNs;
         adopt(state.estimator.estimate());
@@ -241,6 +305,19 @@ void CameraMotion::adopt(const ResponseEstimator::Estimate& estimate) {
     }
     state.confidence = state.hasLearned ? state.confidence + kConfidencePull * (estimate.confidence - state.confidence)
                                         : estimate.confidence;
+    // While the estimator rebuilds after a step reset, confidence is held at the value it had
+    // before the reset (see addMeasurement), not pulled down with the young estimate's low
+    // confidence: the pull-down would collapse the travel cap to ~98 px at the reversal just
+    // after the reset, exactly when the aim needs the most travel. The gain error itself limits
+    // the overshoot — the gain just after a reset is too high, so the controller under-moves.
+    // Once the rebuild window (see kStepRebuildSamples) has passed, the hold lifts and the
+    // usual pull takes over from the held value.
+    if (state.relearningAfterStep) {
+        state.confidence = state.confidenceBeforeStep;
+        if (state.estimator.sampleCount() >= kStepRebuildSamples) {
+            state.relearningAfterStep = false;
+        }
+    }
     state.hasLearned = true;
 }
 
@@ -378,7 +455,11 @@ void CameraMotion::clear() {
     for (State& state : states_) {
         state.estimator.reset();
         state.lastEstimateNs = 0;
+        state.lastStepNs = 0;
+        state.stepResets = 0;
+        state.relearningAfterStep = false;
     }
+    lastGainStepNs_ = 0;
 }
 
 }  // namespace aimbuddy

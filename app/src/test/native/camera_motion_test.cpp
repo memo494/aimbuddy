@@ -415,3 +415,310 @@ TEST(camera_motion_does_not_count_the_assists_own_slide_as_the_players_turn) {
     motion.shiftBetween(30 * 33 * kMs, 30 * 33 * kMs + 100 * kMs, &dx, &dy);
     CHECK_NEAR(dx, 0.0, 0.5);   // nothing more is coming: the finger stopped
 }
+
+/// Feeds the motion `samples` samples `periodMs` apart, the scene sliding `gain` times the
+/// finger's move, `delayS` after it, continuing the clock from `nowNs`. The finger alternates
+/// direction every sample, the way a controller closing on a strafing target does, so the step
+/// detector's both-directions rule is exercised. The direction follows the sample's place in
+/// time, so it continues across calls, and the size is drawn fresh per sample: a perfectly
+/// regular finger at this spacing makes the delay unidentifiable — the travel is an exact scaled
+/// copy at every delay, so the fit's delay is a rounding lottery and its gain lands anywhere —
+/// while a real finger never moves that regularly, not even in size from one sample to the next.
+void feedGainSparse(CameraMotion& motion, float gain, float delayS, int samples, int periodMs, int64_t& nowNs,
+                    testing::Random& random) {
+    FingerLog truth;   // what really lands, for the true delay
+    for (int i = 0; i < samples; ++i) {
+        const int64_t toNs = nowNs + periodMs * kMs;
+        const int64_t n = toNs / (periodMs * kMs);
+        const float size = 6.0f + 8.0f * static_cast<float>(random.uniform());
+        const float finger = (n % 2 == 0 ? size : -size);
+        motion.recordFinger(toNs - periodMs * kMs, (periodMs / 2) * kMs, finger, finger * 0.5f);
+        truth.record(toNs - periodMs * kMs, (periodMs / 2) * kMs, finger, finger * 0.5f);
+        float fingerX, fingerY;
+        truth.landedBetween(delayS, toNs - periodMs * kMs, toNs, &fingerX, &fingerY);
+        motion.addMeasurement(toNs - periodMs * kMs, toNs, -gain * fingerX + static_cast<float>(random.gaussian(0.5)),
+                              -gain * fingerY + static_cast<float>(random.gaussian(0.5)), 1.0f);
+        nowNs = toNs;
+    }
+}
+
+/// Feeds the estimator samples at 16 ms spacing with a finger that moves about `fingerX` pixels
+/// per frame, the scene sliding `gain` times the finger's move, `delayS` after it. `alternate`
+/// swings the finger back and forth every frame instead of pushing it one way. `truth` is the
+/// caller's log of what really landed, kept across calls: a slide is caused by the finger that
+/// landed in the window, which is a few frames old, so a fresh log per call would make the slide
+/// noise. The size varies a little, the way a real finger does.
+void feedEstimatorSteady(ResponseEstimator& estimator, FingerLog& log, FingerLog& truth, float gain, float delayS,
+                         float fingerX, int frames, bool alternate, int64_t& nowNs, testing::Random& random) {
+    for (int i = 0; i < frames; ++i) {
+        const int64_t toNs = nowNs + 16 * kMs;
+        const int64_t n = toNs / (16 * kMs);
+        const float size = fingerX * (1.0f + 0.4f * std::sin(0.63f * static_cast<float>(n)));
+        const float finger = alternate && (n % 2 != 0) ? -size : size;
+        log.record(toNs - 16 * kMs, 8 * kMs, finger, finger * 0.5f);
+        truth.record(toNs - 16 * kMs, 8 * kMs, finger, finger * 0.5f);
+        float fx, fy;
+        truth.landedBetween(delayS, toNs - 16 * kMs, toNs, &fx, &fy);
+        SceneShift shift;
+        shift.fromNs = toNs - 16 * kMs;
+        shift.toNs = toNs;
+        shift.dx = -gain * fx + static_cast<float>(random.gaussian(0.5));
+        shift.dy = -gain * fy + static_cast<float>(random.gaussian(0.5));
+        estimator.addSample(log, shift);
+        nowNs = toNs;
+    }
+}
+
+/// Feeds the motion `frames` frames 16 ms apart, the scene sliding `gain` times the finger's
+/// move, `delayS` after it, continuing the clock from `nowNs`. The finger alternates direction
+/// every frame with a fresh size, so the step detector's both-directions rule is exercised and
+/// the delay stays identifiable from few samples. `truth` is the caller's log of what really
+/// landed, kept across calls, because a slide is caused by the finger that landed in the
+/// window, a few frames old.
+void feedGainDense(CameraMotion& motion, FingerLog& truth, float gain, float delayS, int frames, int64_t& nowNs,
+                   testing::Random& random) {
+    for (int i = 0; i < frames; ++i) {
+        const int64_t toNs = nowNs + 16 * kMs;
+        const int64_t n = toNs / (16 * kMs);
+        const float size = 6.0f + 8.0f * static_cast<float>(random.uniform());
+        const float finger = (n % 2 == 0 ? size : -size);
+        motion.recordFinger(toNs - 16 * kMs, 8 * kMs, finger, finger * 0.5f);
+        truth.record(toNs - 16 * kMs, 8 * kMs, finger, finger * 0.5f);
+        float fingerX, fingerY;
+        truth.landedBetween(delayS, toNs - 16 * kMs, toNs, &fingerX, &fingerY);
+        motion.addMeasurement(toNs - 16 * kMs, toNs, -gain * fingerX + static_cast<float>(random.gaussian(0.5)),
+                              -gain * fingerY + static_cast<float>(random.gaussian(0.5)), 1.0f);
+        nowNs = toNs;
+    }
+}
+
+TEST(response_estimator_declares_a_gain_step_after_three_same_direction_misfits) {
+    ResponseEstimator estimator;
+    FingerLog log;
+    FingerLog truth;
+    testing::Random random(41);
+    int64_t nowNs = 0;
+    // Learn a gain of 2.0 with the finger swinging back and forth.
+    feedEstimatorSteady(estimator, log, truth, 2.0f, 0.05f, 10.0f, 240, true, nowNs, random);
+    CHECK(estimator.estimate().valid);
+    CHECK_NEAR(estimator.estimate().gainX, 2.0, 0.15);
+    CHECK(!estimator.stepSuspected());
+
+    // The gain steps to 0.75. One misfitting sample is a turn until proven otherwise, and two
+    // are not yet a step; the third, misfitting the same way, declares it. The finger having
+    // moved both ways is no longer required: the finger only moves both ways across a strafe
+    // reversal (~500 ms), so waiting for it delayed detection past the point where the step
+    // could be caught at all. The same-direction rule and the changes fit's vetoes are the
+    // turn guards now.
+    feedEstimatorSteady(estimator, log, truth, 0.75f, 0.05f, 10.0f, 1, true, nowNs, random);
+    CHECK(!estimator.stepSuspected());
+    feedEstimatorSteady(estimator, log, truth, 0.75f, 0.05f, 10.0f, 1, true, nowNs, random);
+    CHECK(!estimator.stepSuspected());
+    feedEstimatorSteady(estimator, log, truth, 0.75f, 0.05f, 10.0f, 1, true, nowNs, random);
+    CHECK(estimator.stepSuspected());
+}
+
+TEST(response_estimator_declares_a_step_when_the_finger_only_moved_one_way) {
+    ResponseEstimator estimator;
+    FingerLog log;
+    FingerLog truth;
+    testing::Random random(43);
+    int64_t nowNs = 0;
+    feedEstimatorSteady(estimator, log, truth, 2.0f, 0.05f, 10.0f, 240, false, nowNs, random);
+    CHECK(estimator.estimate().valid);
+    // The gain steps to 0.75 with the finger only ever pushing one way. That used to be read
+    // as a turn (a turn's error looks exactly like this), so no number of one-way misfits
+    // declared a step — but a real step with a one-way finger was then missed entirely, and
+    // the finger only moves both ways across a reversal. The turn guard is the changes fit's
+    // vetoes now, not the finger's direction, so three same-direction misfits declare the
+    // step even one-way. The turn-heavy follow bench is the control that the vetoes hold.
+    feedEstimatorSteady(estimator, log, truth, 0.75f, 0.05f, 10.0f, 40, false, nowNs, random);
+    CHECK(estimator.stepSuspected());
+}
+
+TEST(camera_motion_detects_a_gain_step_and_relearns_it) {
+    CameraMotion motion;
+    motion.setPrior({1.5f, 1.5f, 0.05f, false}, true);
+    testing::Random random(31);
+    int64_t nowNs = 0;
+    // Five seconds at 8 detections a second, learning a gain of 2.0.
+    feedGainSparse(motion, 2.0f, 0.05f, 40, 125, nowNs, random);
+    CHECK(motion.hasLearned());
+    CHECK_NEAR(motion.response().gainX, 2.0, 0.2);
+    CHECK(motion.confidence() > 0.5f);
+    CHECK(motion.gainStepResets() == 0);
+
+    // The gain steps down to 0.75 with no scoping and no warning: declared within four
+    // samples, and re-learned to within 10% within a dozen more. The gain travels at the
+    // stepped adopt rate, so the re-learn takes about two seconds at 8 samples a second.
+    feedGainSparse(motion, 0.75f, 0.05f, 4, 125, nowNs, random);
+    CHECK(motion.gainStepResets() == 1);
+    feedGainSparse(motion, 0.75f, 0.05f, 16, 125, nowNs, random);
+    CHECK_NEAR(motion.response().gainX, 0.75, 0.075);
+    CHECK_NEAR(motion.response().gainY, 0.75, 0.075);
+}
+
+TEST(camera_motion_does_not_declare_a_step_on_a_turn_transient) {
+    // The player turns the camera at a steady rate while the assist's finger swings back and
+    // forth: the slide the finger did not cause makes the implied gain swing both ways, sample
+    // to sample, so no run of same-direction misfits ever builds.
+    CameraMotion motion;
+    motion.setPrior({1.5f, 1.5f, 0.05f, false}, true);
+    testing::Random random(33);
+    int64_t nowNs = 0;
+    feedGainSparse(motion, 2.0f, 0.05f, 40, 125, nowNs, random);
+    CHECK_NEAR(motion.response().gainX, 2.0, 0.2);
+
+    FingerLog truth;
+    for (int i = 0; i < 24; ++i) {
+        const int64_t toNs = nowNs + 125 * kMs;
+        const int64_t n = toNs / (125 * kMs);
+        const float size = 6.0f + 8.0f * static_cast<float>(random.uniform());
+        const float finger = (n % 2 == 0 ? size : -size);
+        motion.recordFinger(toNs - 125 * kMs, 62 * kMs, finger, finger * 0.5f);
+        truth.record(toNs - 125 * kMs, 62 * kMs, finger, finger * 0.5f);
+        float fingerX, fingerY;
+        truth.landedBetween(0.05f, toNs - 125 * kMs, toNs, &fingerX, &fingerY);
+        // A steady 15 px turn on top of the camera's answer, the same every sample.
+        motion.addMeasurement(toNs - 125 * kMs, toNs, -2.0f * fingerX + 15.0f + static_cast<float>(random.gaussian(0.5)),
+                              -2.0f * fingerY + 7.5f + static_cast<float>(random.gaussian(0.5)), 1.0f);
+        nowNs = toNs;
+    }
+    CHECK(motion.gainStepResets() == 0);
+    CHECK_NEAR(motion.response().gainX, 2.0, 0.3);
+}
+
+TEST(camera_motion_does_not_declare_a_step_on_a_quiet_finger) {
+    ResponseEstimator estimator;
+    FingerLog log;   // the finger never moves
+    for (int frame = 1; frame <= 200; ++frame) {
+        SceneShift shift;
+        shift.fromNs = (frame - 1) * 16 * kMs;
+        shift.toNs = frame * 16 * kMs;
+        shift.dx = 30.0f;   // the player is looking around by themselves
+        estimator.addSample(log, shift);
+    }
+    CHECK(estimator.sampleCount() == 0);
+    CHECK(!estimator.stepSuspected());
+}
+
+TEST(camera_motion_does_not_declare_a_step_on_the_first_scope_in) {
+    CameraMotion motion;
+    motion.setPrior({1.5f, 1.5f, 0.05f, false}, true);
+    testing::Random random(35);
+    int64_t nowNs = 0;
+    int frame = 0;
+    feedGain(motion, 2.0f, 0.05f, 180, nowNs, frame, random);
+    CHECK_NEAR(motion.response().gainX, 2.0, 0.3);
+
+    // Scoping in for the first time: the scoped state's estimator starts empty, so there is
+    // no old statistic to contradict and nothing to declare — the gain is learned the usual way.
+    motion.setScoped(true);
+    feedGain(motion, 0.75f, 0.05f, 180, nowNs, frame, random);
+    CHECK(motion.gainStepResets() == 0);
+    CHECK_NEAR(motion.response().gainX, 0.75, 0.2);
+}
+
+TEST(camera_motion_cools_the_step_detector_down_after_a_reset) {
+    CameraMotion motion;
+    motion.setPrior({1.5f, 1.5f, 0.05f, false}, true);
+    testing::Random random(37);
+    int64_t nowNs = 0;
+    FingerLog truth;
+    // Learn a gain of 2.0, then step it to 0.75: the first reset fires within four frames.
+    feedGainDense(motion, truth, 2.0f, 0.05f, 180, nowNs, random);
+    CHECK_NEAR(motion.response().gainX, 2.0, 0.2);
+    feedGainDense(motion, truth, 0.75f, 0.05f, 4, nowNs, random);
+    CHECK(motion.gainStepResets() == 1);
+
+    // Twelve frames rebuild the estimate at 0.75, a mature fit again — and a step straight
+    // back up to 3.0 is then seen, three misfits with the finger both ways, but only a
+    // quarter of a second after the reset, so the cooldown holds it back. It stays held back
+    // for the rest of the second, however many misfitting samples arrive: at most one reset
+    // per second per state.
+    feedGainDense(motion, truth, 0.75f, 0.05f, 12, nowNs, random);
+    CHECK(motion.gainStepResets() == 1);
+    feedGainDense(motion, truth, 3.0f, 0.05f, 3, nowNs, random);
+    CHECK(motion.gainStepResets() == 1);
+    feedGainDense(motion, truth, 3.0f, 0.05f, 40, nowNs, random);
+    CHECK(motion.gainStepResets() == 1);
+
+    // Past the second the detector is live again, and the gain has in any case re-learned on
+    // its own at this rate: the cooldown delays a reset, it never strands the gain.
+    feedGainDense(motion, truth, 3.0f, 0.05f, 20, nowNs, random);
+    CHECK_NEAR(motion.response().gainX, 3.0, 0.3);
+}
+
+TEST(camera_motion_leaves_the_inactive_state_alone_on_a_step_reset) {
+    CameraMotion motion;
+    motion.setPrior({1.5f, 1.5f, 0.05f, false}, true);
+    testing::Random random(39);
+    int64_t nowNs = 0;
+    int frame = 0;
+    feedGain(motion, 2.0f, 0.05f, 180, nowNs, frame, random);
+    const CameraMotion::LearnedResponses beforeHipfire = motion.learnedResponses();
+    CHECK_NEAR(beforeHipfire.hipfire.gainX, 2.0, 0.3);
+
+    motion.setScoped(true);
+    feedGain(motion, 0.75f, 0.05f, 180, nowNs, frame, random);
+    CHECK_NEAR(motion.response().gainX, 0.75, 0.2);
+
+    // The scoped gain steps down again, to 0.375: the detector fires in the scoped state. The
+    // step is fed at 8 samples a second with the finger swinging back and forth, so the mask
+    // fills at once instead of waiting out the slow sweep's half period, during which the fit
+    // would drift towards the new gain and the misfit would go marginal.
+    feedGainSparse(motion, 0.375f, 0.05f, 30, 125, nowNs, random);
+    CHECK(motion.gainStepResets() >= 1);
+    CHECK_NEAR(motion.response().gainX, 0.375, 0.1);
+
+    // The hipfire state's figures are exactly what they were, and scoping out finds them.
+    const CameraMotion::LearnedResponses after = motion.learnedResponses();
+    CHECK_NEAR(after.hipfire.gainX, beforeHipfire.hipfire.gainX, 1e-6);
+    CHECK_NEAR(after.hipfireConfidence, beforeHipfire.hipfireConfidence, 1e-6);
+    motion.setScoped(false);
+    CHECK_NEAR(motion.response().gainX, 2.0, 0.3);
+}
+
+TEST(camera_motion_keeps_the_travel_cap_usable_through_a_step_reset) {
+    CameraMotion motion;
+    motion.setPrior({1.5f, 1.5f, 0.05f, false}, true);
+    testing::Random random(45);
+    int64_t nowNs = 0;
+    feedGainSparse(motion, 2.0f, 0.05f, 40, 125, nowNs, random);
+    CHECK(motion.confidence() > 0.5f);
+    const float before = motion.confidence();
+
+    // Feed samples one at a time until the reset fires, then feed the rebuild: confidence is
+    // held at the value it had before the reset while the estimator rebuilds, so the travel
+    // cap — (8 + 300 * confidence^3) at full visibility — stays at its pre-reset size while
+    // the gain re-learns, instead of collapsing to ~98 px at the reversal just after the
+    // reset. (The reset itself pulls confidence down first, and the hold only engages once
+    // the rebuilt estimate is valid again, so the dip is brief; what matters is that the cap
+    // is back to its pre-reset size once the rebuild has run.)
+    for (int i = 0; i < 6 && motion.gainStepResets() == 0; ++i) {
+        feedGainSparse(motion, 0.75f, 0.05f, 1, 125, nowNs, random);
+    }
+    CHECK(motion.gainStepResets() == 1);
+    feedGainSparse(motion, 0.75f, 0.05f, 12, 125, nowNs, random);
+    CHECK_NEAR(motion.confidence(), before, 0.1f);
+    const float cap = 8.0f + 300.0f * motion.confidence() * motion.confidence() * motion.confidence();
+    const float capBefore = 8.0f + 300.0f * before * before * before;
+    CHECK(cap >= 0.7f * capBefore);
+}
+
+TEST(camera_motion_keeps_the_delay_through_a_gain_step_reset) {
+    CameraMotion motion;
+    motion.setPrior({1.5f, 1.5f, 0.05f, false}, true);
+    testing::Random random(47);
+    int64_t nowNs = 0;
+    int frame = 0;
+    feedGain(motion, 2.0f, 0.05f, 180, nowNs, frame, random);
+    CHECK_NEAR(motion.response().delayS, 0.05, 0.012);
+
+    // The gain steps to 0.75 with the delay unchanged: the detector fires, and the re-learned
+    // delay comes back to within one delay step (8 ms) of the true one.
+    feedGain(motion, 0.75f, 0.05f, 180, nowNs, frame, random);
+    CHECK(motion.gainStepResets() >= 1);
+    CHECK_NEAR(motion.response().gainX, 0.75, 0.2);
+    CHECK_NEAR(motion.response().delayS, 0.05, 0.008);
+}
