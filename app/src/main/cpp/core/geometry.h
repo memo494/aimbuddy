@@ -48,6 +48,15 @@ struct RoiRect {
 /// The ROI is never smaller than the model input (it would only be upscaled) nor larger than this many times it.
 constexpr float kMaxRoiToModelRatio = 1.75f;
 
+/// While looking through a scope the region is this many times wider, and may grow to this many times
+/// the model input. The detector only reports whether the player is scoped, not which zoom, so one
+/// factor serves every scope: 2 restores the whole view at 2x zoom and half the lost view at 4x,
+/// while keeping targets big enough in the model input to still be found. A larger factor would
+/// widen the view further but shrink everything in the model input further; 2 is a starting value
+/// to calibrate on the phone, not a measured zoom.
+constexpr float kScopedRoiScale = 2.0f;
+constexpr float kMaxScopedRoiToModelRatio = 3.5f;
+
 /**
  * Chooses the detector's square region from the detection-zone radius (in screen pixels).
  *
@@ -56,15 +65,22 @@ constexpr float kMaxRoiToModelRatio = 1.75f;
  * (a mild shrink that still keeps distant targets visible). The region is centred on the screen
  * centre and clamped to stay inside the capture image. A capture whose shape is not the screen's (one frame of a
  * display that is changing size) gives no region, so that frame is left out.
+ *
+ * While scoped (`scoped` true) the region is kScopedRoiScale times wider and may grow to
+ * kMaxScopedRoiToModelRatio times the model input: zoom shrinks the world angle the region
+ * covers, so a scoped target overflows the hipfire region and the model sees only part of it.
  */
-inline RoiRect computeRoi(const CaptureGeometry& geometry, float zoneRadiusScreenPx, int modelSize) {
+inline RoiRect computeRoi(const CaptureGeometry& geometry, float zoneRadiusScreenPx, int modelSize,
+                          bool scoped = false) {
     RoiRect roi;
     if (!geometry.isValid() || !geometry.hasScreenShape() || modelSize <= 0) {
         return roi;
     }
-    const float captureSideF = 2.0f * zoneRadiusScreenPx / geometry.screenPerCapture();
+    const float captureSideF =
+        2.0f * zoneRadiusScreenPx * (scoped ? kScopedRoiScale : 1.0f) / geometry.screenPerCapture();
     const int shortEdge = std::min(geometry.captureWidth, geometry.captureHeight);
-    const int maxSide = std::min(static_cast<int>(static_cast<float>(modelSize) * kMaxRoiToModelRatio), shortEdge);
+    const float maxRatio = scoped ? kMaxScopedRoiToModelRatio : kMaxRoiToModelRatio;
+    const int maxSide = std::min(static_cast<int>(static_cast<float>(modelSize) * maxRatio), shortEdge);
     const int minSide = std::min(modelSize, maxSide);
     int side = static_cast<int>(captureSideF + 0.5f);
     side = std::max(minSide, std::min(side, maxSide));
