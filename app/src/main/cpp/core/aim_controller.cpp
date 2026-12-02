@@ -18,6 +18,14 @@ constexpr float kMinTargetOpacity = 0.6f;
 /// Once locked, a target may drift this much further out than the field of view before it is dropped.
 constexpr float kLockedFovSlack = 1.2f;
 
+/// While looking through a scope the field of view is this many times wider: zoom shrinks the
+/// angular reach of a fixed pixel radius, so a target the assist would take hipfire is ignored
+/// scoped, and a locked one is dropped sooner. The detector reports only that the player is
+/// scoped, not which zoom, so one factor serves every scope: 2 restores the whole reach at 2x
+/// zoom and half the lost reach at 4x. A starting value to calibrate on the phone, not a
+/// measured zoom — the same starting factor widens the detector's region (see kScopedRoiScale).
+constexpr float kScopedFovScale = 2.0f;
+
 /// Time constants of the approach to the target: slowest at strength 0, fastest at strength 1.
 constexpr float kSlowestTimeConstantS = 0.20f;
 constexpr float kFastestTimeConstantS = 0.025f;
@@ -540,7 +548,13 @@ void AimController::rankTargets(const TrackView* views, int count, const ModelPr
         const AimPoint point = chooseAimPoint(view, nullptr, settings_.zone);
         const float distance = std::hypot(point.x - crosshairX_, point.y - crosshairY_);
         const bool isLocked = view.id == lockedId;
-        const float reach = isLocked ? settings_.fovRadiusPx * kLockedFovSlack : settings_.fovRadiusPx;
+        float reach = settings_.fovRadiusPx;
+        if (motion_ != nullptr && motion_->isScoped()) {
+            reach *= kScopedFovScale;
+        }
+        if (isLocked) {
+            reach *= kLockedFovSlack;
+        }
         if (distance > reach) {
             continue;
         }

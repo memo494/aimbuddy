@@ -210,6 +210,8 @@ private:
     bool detectByColour(const RoiFrame& frame, DetectionBatch& batch);
     void learnColourFrom(const RoiFrame& frame);
     void measureCameraMotion(const RoiFrame& frame);
+    /// Reads one scope probe and switches the camera's scoped state on it (capture thread).
+    void onScopeProbe(const ScopeProbe& probe);
 #ifdef AIMBUDDY_DEBUG_HOOKS
     bool detectSynthetic(const RoiFrame& frame, DetectionBatch& batch);
     void dumpFrameIfAsked(const RoiFrame& frame);
@@ -248,7 +250,6 @@ private:
     std::mutex motionMutex_;              ///< Guards everything about reading the picture's slide: it runs on the capture thread, the log line on the pipeline's.
     GlobalMotionEstimator sceneMotion_;   ///< Reads how the picture slid between frames.
     int64_t lastFrameNs_ = 0;             ///< The last frame it was read on.
-    int64_t lastScopeCheckNs_ = 0;        ///< When the picture was last checked for a scope.
     float slideSum_ = 0.0f;               ///< Over the frames since the last log line: summed slide (screen pixels)...
     float qualitySum_ = 0.0f;             ///< ...summed quality...
     float lookMsSum_ = 0.0f;              ///< ...summed time the look took (milliseconds)...

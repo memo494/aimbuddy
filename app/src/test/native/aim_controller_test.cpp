@@ -442,6 +442,39 @@ TEST(aim_ignores_targets_outside_the_field_of_view) {
     CHECK(!controller.isTouching());
 }
 
+TEST(aim_reaches_further_while_scoped) {
+    AimSettings settings = baseSettings();
+    settings.fovRadiusPx = 150.0f;
+    CameraMotion motion;
+    AimController controller(settings, &motion);
+    controller.setCrosshair(1200.0f, 540.0f);
+    Tracker tracker;
+    const ModelProfile profile = ModelProfile::defaultsFor(1);
+    for (int i = 0; i < 6; ++i) {
+        Detection d;
+        d.x = 1400.0f;   // aim point ~260 px from the crosshair: past the 150 px hipfire reach...
+        d.y = 400.0f;
+        d.width = 60.0f;
+        d.height = 180.0f;
+        d.score = 0.9f;
+        tracker.update(&d, 1, i * 16 * kMs, nullptr);
+    }
+    CHECK(controller.step(100 * kMs, tracker, profile, PlayerInput()).action == AimAction::kNone);
+    CHECK(!controller.isTouching());
+    // ...but inside the doubled scoped reach, so scoping in picks the same target up.
+    motion.setScoped(true);
+    CHECK(controller.step(120 * kMs, tracker, profile, PlayerInput()).action != AimAction::kNone);
+    CHECK(controller.isTouching());
+    // Scoping back out drops it again: the reach is the hipfire one once more. The step after
+    // the release only lifts the finger; the one after that finds nothing in reach.
+    motion.setScoped(false);
+    controller.release();
+    CHECK(controller.step(140 * kMs, tracker, profile, PlayerInput()).action == AimAction::kTouchUp);
+    CHECK(!controller.isTouching());
+    CHECK(controller.step(160 * kMs, tracker, profile, PlayerInput()).action == AimAction::kNone);
+    CHECK(!controller.isTouching());
+}
+
 TEST(aim_keeps_its_target_when_a_rival_is_only_slightly_closer) {
     CameraMotion motion;
     AimController controller(baseSettings(), &motion);
