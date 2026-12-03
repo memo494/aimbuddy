@@ -513,6 +513,9 @@ JNIEXPORT jboolean JNICALL Java_com_aimbuddy_NativeBridge_start(JNIEnv* /* env *
         LOGW("Colour detection was selected without a learned colour; falling back to model detection");
     }
     g_pipeline.setColourDetection(useColourDetection);
+    // Before start(): the backend choice is made on the pipeline thread at startup, which can run
+    // before the first frame reaches onFrame below.
+    g_pipeline.setDetectorBackend(settings.detectorBackend);
     if (!g_pipeline.canStart()) {
         LOGE("Cannot start: no usable detector is ready");
         return JNI_FALSE;
@@ -637,6 +640,7 @@ Java_com_aimbuddy_NativeBridge_onFrame(JNIEnv* env, jclass /* clazz */, jobject 
     g_pipeline.setConfidenceThreshold(settings.confidence);
     g_pipeline.setIgnoreOwnCharacter(settings.ignoreOwnCharacter);
     g_pipeline.setIgnoreTeammates(settings.ignoreTeammates);
+    g_pipeline.setDetectorBackend(settings.detectorBackend);
     g_pipeline.setColourTarget(makeColourTarget(settings));
     // The region is copied before this call returns, so the buffer can be recycled right away.
     g_pipeline.capture().setZoneRadius(settings.detectionZoneRadius);

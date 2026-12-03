@@ -24,6 +24,7 @@ TEST(settings_survive_a_round_trip) {
     original.showAimReach = false;
     original.assistEnabled = true;
     original.detector = 1;
+    original.detectorBackend = 2;
     original.ignoreOwnCharacter = false;
     original.colourLearned = true;
     original.colourHue = 292.5f;
@@ -62,6 +63,7 @@ TEST(settings_survive_a_round_trip) {
     CHECK(!loaded.showDetectionArea && !loaded.showAimReach);
     CHECK(!loaded.assistEnabled);   // the assist is never saved: it starts off every run
     CHECK(loaded.detector == 1 && loaded.colourLearned);
+    CHECK(loaded.detectorBackend == 2);
     CHECK(!loaded.ignoreOwnCharacter);
     CHECK_NEAR(loaded.colourHue, 292.5, 1e-4);
     CHECK_NEAR(loaded.colourSaturation, 0.62, 1e-6);
@@ -104,7 +106,7 @@ TEST(settings_keep_defaults_for_missing_and_unknown_names) {
 
 TEST(settings_are_clamped_when_read) {
     const Settings loaded = SettingsStore::parse(
-        "aimStrength=7\nconfidence=-3\nboxThickness=99\nsceneGain=0\nlanguage=42\nanchorRadius=9999\naimAfterLanding=5\naimSwitching=-1\nsnapLineFrom=9\n");
+        "aimStrength=7\nconfidence=-3\nboxThickness=99\nsceneGain=0\nlanguage=42\nanchorRadius=9999\naimAfterLanding=5\naimSwitching=-1\nsnapLineFrom=9\ndetectorBackend=9\n");
     CHECK_NEAR(loaded.aimStrength, 1.0, 1e-6);
     CHECK_NEAR(loaded.confidence, 0.1, 1e-6);
     CHECK(loaded.boxThickness == 6);
@@ -114,6 +116,10 @@ TEST(settings_are_clamped_when_read) {
     CHECK(loaded.aimAfterLanding == 1);
     CHECK(loaded.aimSwitching == 0);
     CHECK(loaded.snapLineFrom == 2);
+    CHECK(loaded.detectorBackend == 2);   // 9 is not a backend
+    CHECK(SettingsStore::parse("detectorBackend=-1\n").detectorBackend == 0);
+    CHECK(SettingsStore::parse("detectorBackend=1\n").detectorBackend == 1);
+    CHECK(SettingsStore::parse("").detectorBackend == Settings().detectorBackend);   // automatic by default
 }
 
 TEST(trigger_settings_are_clamped_when_read) {

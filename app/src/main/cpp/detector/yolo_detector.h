@@ -59,6 +59,13 @@ public:
      * The timing takes seconds on a slow phone, and whoever stops the assist waits for it, so
      * `shouldStop` is asked between its steps: once it says true the timing ends and the CPU stays
      * the backend. A step already under way (loading the network onto the GPU) is not cut short.
+     *
+     * The player's backend preference (setBackendPreference) changes what "keeps" means: forced
+     * CPU never loads the Vulkan net at all, forced GPU uses it whenever it loads and gives the
+     * CPU's answer, however slow -- the 0.80 bar is skipped, but the agreement check is not.
+     * Either way a GPU that fails to load, to time, or to agree falls back to the CPU, and why is
+     * kept in startupNote(). The timings are kept in startupCpuMs()/startupGpuMs() for the
+     * session log.
      */
     void chooseBackend(const std::function<bool()>& shouldStop);
 
@@ -87,6 +94,20 @@ public:
 
     /// Lowest score worth reporting; weaker candidates are dropped while decoding. Thread safe.
     void setMinScore(float score) { minScore_.store(score, std::memory_order_relaxed); }
+
+    /// The player's choice of processor for the detector: 0 automatic, 1 CPU, 2 GPU
+    /// (DetectorBackendPreference). Read by chooseBackend(); forcing the CPU skips loading the
+    /// Vulkan net entirely, forcing the GPU uses it whenever it loads and agrees, however slow.
+    /// Thread safe; out-of-range values are brought into range.
+    void setBackendPreference(int preference);
+
+    /// What chooseBackend() measured at startup, for the session log: the median milliseconds on
+    /// each backend, -1 when it was not attempted or its timing failed.
+    float startupCpuMs() const { return startupCpuMs_; }
+    float startupGpuMs() const { return startupGpuMs_; }
+    /// Why the startup choice came out as it did, when it needs saying: "GPU load failed",
+    /// "GPU timing failed", "GPU answer disagreed with CPU". Empty when nothing went wrong.
+    const std::string& startupNote() const { return startupNote_; }
 
     /// Width and height of the network input, in pixels.
     int inputSize() const { return inputSize_; }
@@ -127,6 +148,10 @@ private:
     bool loaded_ = false;
     bool gpuLoaded_ = false;
     Backend backend_ = Backend::kCpu;
+    std::atomic<int> backendPreference_{0};   ///< The player's choice: 0 automatic, 1 CPU, 2 GPU.
+    float startupCpuMs_ = -1.0f;              ///< What chooseBackend() timed on the CPU, -1 when not timed.
+    float startupGpuMs_ = -1.0f;              ///< What chooseBackend() timed on the GPU, -1 when not attempted or not timed.
+    std::string startupNote_;                 ///< Why the startup choice came out as it did, when it needs saying.
     int inputIndex_ = 0;
     int outputIndex_ = 0;
     int inputSize_ = 0;
