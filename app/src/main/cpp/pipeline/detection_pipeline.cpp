@@ -6,6 +6,7 @@
 #include <cstdio>
 #include <vector>
 
+#include "../core/detector_backend.h"
 #include "../core/output_agreement.h"
 #include "../core/scope_detect.h"
 #include "../core/teammate_marker.h"
@@ -66,9 +67,6 @@ constexpr size_t kMotionTraceReserve = 8000;
 constexpr int kBackendWarmupRuns = 3;
 /// Timed runs per detector when choosing between the CPU and LiteRT backends.
 constexpr int kBackendTimedRuns = 12;
-/// The LiteRT backend must be faster than the CPU by this share, the same
-/// rule as the NCNN Vulkan choice (YoloDetector::kGpuMustBeFasterBy).
-constexpr float kLiteRtMustBeFasterBy = 0.80f;
 
 int64_t steadyNowNs() {
     return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch())
@@ -162,6 +160,15 @@ Detector* DetectionPipeline::activeTfliteDetector() {
 
 void DetectionPipeline::chooseTfliteBackend() {
     useLitertGpu_ = false;
+    const int preference = detectorBackend_.load(std::memory_order_relaxed);
+    if (!shouldAttemptGpu(preference)) {
+        // Forced CPU: the LiteRT detector is never even loaded, so a GPU delegate that would fail
+        // cannot cost startup time. The choice is final for the session.
+        const char* line = "LiteRT backend: TFLite CPU (forced CPU); LiteRT not attempted";
+        keepSessionLine(line);
+        LOGI("%s", line);
+        return;
+    }
     if (!litertGpuAttempted_) {
         litertGpuAttempted_ = true;
         auto candidate = std::make_unique<LiteRtGpuDetector>();
@@ -174,7 +181,12 @@ void DetectionPipeline::chooseTfliteBackend() {
             LOGI("LiteRT detector loaded (%s); timing it against TFLite CPU",
                  litertGpuDetector_->backendName());
         } else {
-            LOGI("LiteRT detector unavailable (%s); TFLite CPU stays", candidate->error().c_str());
+            char line[512];
+            std::snprintf(line, sizeof(line),
+                          "LiteRT backend: TFLite CPU (%s); LiteRT unavailable (%s)",
+                          detectorBackendPreferenceName(preference), candidate->error().c_str());
+            keepSessionLine(line);
+            LOGI("%s", line);
         }
     }
     if (!litertGpuDetector_ || !litertGpuDetector_->isLoaded() || !tfliteDetector_ ||
@@ -184,7 +196,9 @@ void DetectionPipeline::chooseTfliteBackend() {
     if (litertGpuDetector_->inputSize() != tfliteDetector_->inputSize() ||
         litertGpuDetector_->outputRows() != tfliteDetector_->outputRows() ||
         litertGpuDetector_->outputCols() != tfliteDetector_->outputCols()) {
-        LOGI("LiteRT output shape differs from TFLite CPU; TFLite CPU stays");
+        const char* line = "LiteRT backend: TFLite CPU; LiteRT output shape differs from TFLite CPU";
+        keepSessionLine(line);
+        LOGI("%s", line);
         return;
     }
     const RoiFrame probe = makeAgreementProbeFrame(tfliteDetector_->inputSize());
@@ -193,17 +207,26 @@ void DetectionPipeline::chooseTfliteBackend() {
     const float litertMs = medianTfliteDetectMs(litertGpuDetector_.get(), probe);
     if (!running_.load(std::memory_order_acquire)) return;
     if (cpuMs <= 0.0f || litertMs <= 0.0f) {
-        LOGI("LiteRT timing failed; TFLite CPU stays");
+        const char* line = "LiteRT backend: TFLite CPU; LiteRT timing failed";
+        keepSessionLine(line);
+        LOGI("%s", line);
         return;
     }
     // Parity on the same probe picture, raw outputs, like the NCNN GPU
     // check: fast and wrong is no use.
     float error = 0.0f;
     const bool agree = tfliteOutputsAgree(probe, &error);
-    const bool useLitert = litertMs < cpuMs * kLiteRtMustBeFasterBy && agree;
-    LOGI("LiteRT backend: %s (TFLite CPU %.1f ms, %s %.1f ms, output %s, largest difference %.1f%% of the range)",
-         useLitert ? "LiteRT" : "TFLite CPU", cpuMs, litertGpuDetector_->backendName(), litertMs,
-         agree ? "matches" : "does not match", 100.0f * error);
+    // The preference decides what "faster" means: forced GPU takes LiteRT however slow, automatic
+    // keeps the 0.80 bar. A disagreeing LiteRT is never used, in any mode.
+    const bool useLitert = useGpuBackend(cpuMs, litertMs, agree, preference);
+    char line[256];
+    std::snprintf(line, sizeof(line),
+                  "LiteRT backend: %s (%s) (TFLite CPU %.1f ms, %s %.1f ms, output %s, largest difference %.1f%% of the range)",
+                  useLitert ? "LiteRT" : "TFLite CPU", detectorBackendPreferenceName(preference), cpuMs,
+                  litertGpuDetector_->backendName(), litertMs, agree ? "matches" : "does not match",
+                  100.0f * error);
+    keepSessionLine(line);
+    LOGI("%s", line);
     useLitertGpu_ = useLitert;
 }
 
@@ -237,6 +260,11 @@ bool DetectionPipeline::tfliteOutputsAgree(const RoiFrame& probe, float* error) 
 }
 
 void DetectionPipeline::maybeRetimeGate(int64_t nowNs) {
+    if (detectorBackendIsForced(detectorBackend_.load(std::memory_order_relaxed))) {
+        // A forced backend never flips mid-session: the player asked for this processor, and the
+        // comparison is meaningless if the gate moves it. The gate is not even evaluated.
+        return;
+    }
     if (detectsByColour()) {
         return;
     }
@@ -806,8 +834,38 @@ void DetectionPipeline::run() {
         chooseTfliteBackend();
         backend_.store(activeTfliteDetector()->backendName(), std::memory_order_relaxed);
     } else {
+        detector_.setBackendPreference(detectorBackend_.load(std::memory_order_relaxed));
         detector_.chooseBackend([this] { return !running_.load(std::memory_order_acquire); });
         backend_.store(detector_.backendName(), std::memory_order_relaxed);
+        if (running_.load(std::memory_order_acquire)) {
+            // The startup backend decision, with both timings, kept for the exported session log:
+            // release builds log errors only, so without this the CPU-vs-GPU comparison would have
+            // no numbers. A stop during the timing leaves no line: the choice never completed.
+            const int preference = detectorBackend_.load(std::memory_order_relaxed);
+            const float cpuMs = detector_.startupCpuMs();
+            const float gpuMs = detector_.startupGpuMs();
+            const std::string& note = detector_.startupNote();
+            char cpuPart[32];
+            char gpuPart[32];
+            if (cpuMs > 0.0f) {
+                std::snprintf(cpuPart, sizeof(cpuPart), "CPU %.1f ms", cpuMs);
+            } else {
+                std::snprintf(cpuPart, sizeof(cpuPart), "CPU not timed");
+            }
+            if (gpuMs > 0.0f) {
+                std::snprintf(gpuPart, sizeof(gpuPart), "GPU %.1f ms", gpuMs);
+            } else if (preference == static_cast<int>(DetectorBackendPreference::kCpu)) {
+                std::snprintf(gpuPart, sizeof(gpuPart), "GPU not attempted");
+            } else {
+                std::snprintf(gpuPart, sizeof(gpuPart), "GPU not timed");
+            }
+            char line[256];
+            std::snprintf(line, sizeof(line), "Backend: %s (%s), %s, %s%s%s", detector_.backendName(),
+                          detectorBackendPreferenceName(preference), cpuPart, gpuPart,
+                          note.empty() ? "" : " - ", note.c_str());
+            keepSessionLine(line);
+            LOGI("%s", line);
+        }
     }
 
     DetectionBatch batch;

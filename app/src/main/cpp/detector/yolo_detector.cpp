@@ -8,6 +8,7 @@
 #include <iterator>
 #include <vector>
 
+#include "../core/detector_backend.h"
 #include "../core/output_agreement.h"
 #include "../settings.h"
 #include "../utils/logger.h"
@@ -22,9 +23,6 @@ constexpr int kProbeInputSizes[] = {256, 320, 384, 416, 512, 640};
 /// Runs thrown away before timing, so caches and GPU pipelines are warm.
 constexpr int kBenchmarkWarmupRuns = 3;
 constexpr int kBenchmarkTimedRuns = 12;
-
-/// The GPU is shared with the game, so it must beat the CPU by a clear margin to be used.
-constexpr float kGpuMustBeFasterBy = 0.80f;
 
 /// What ncnn's GpuInfo::type() says of a Vulkan device that is the CPU in disguise (SwiftShader on an
 /// emulator). It cannot beat the CPU path, and loading the network onto it takes about a minute.
@@ -292,6 +290,10 @@ bool YoloDetector::useBackend(Backend backend) {
     return true;
 }
 
+void YoloDetector::setBackendPreference(int preference) {
+    backendPreference_.store(clampDetectorBackendPreference(preference), std::memory_order_relaxed);
+}
+
 void YoloDetector::chooseBackend(const std::function<bool()>& shouldStop) {
     if (!loaded_) {
         return;
@@ -300,42 +302,57 @@ void YoloDetector::chooseBackend(const std::function<bool()>& shouldStop) {
     ncnn::set_cpu_powersave(2);
     ncnn::set_kmp_blocktime(kSpinWaitMs);
 
+    const int preference = backendPreference_.load(std::memory_order_relaxed);
+    startupCpuMs_ = -1.0f;
+    startupGpuMs_ = -1.0f;
+    startupNote_.clear();
+
     // A stop leaves the CPU net that load() set up as the backend, and nothing will run on it anyway.
     const float cpuMs = medianLatencyMs(cpuNet_, shouldStop);
     if (shouldStop()) {
         return;
     }
+    startupCpuMs_ = cpuMs;
     float gpuMs = -1.0f;
-    if (ncnn::get_gpu_count() > 0 && ncnn::get_gpu_info().type() != kGpuTypeCpu && !gpuLoaded_) {
-        applyCommonOptions(gpuNet_.opt);
-        gpuNet_.opt.use_vulkan_compute = true;
-        gpuNet_.set_vulkan_device(ncnn::get_default_gpu_index());
-        gpuLoaded_ = loadNet(gpuNet_, paramPath_.c_str(), binPath_.c_str());
-        if (!gpuLoaded_) {
-            gpuNet_.clear();
+    if (shouldAttemptGpu(preference)) {
+        if (ncnn::get_gpu_count() > 0 && ncnn::get_gpu_info().type() != kGpuTypeCpu && !gpuLoaded_) {
+            applyCommonOptions(gpuNet_.opt);
+            gpuNet_.opt.use_vulkan_compute = true;
+            gpuNet_.set_vulkan_device(ncnn::get_default_gpu_index());
+            gpuLoaded_ = loadNet(gpuNet_, paramPath_.c_str(), binPath_.c_str());
+            if (!gpuLoaded_) {
+                gpuNet_.clear();
+                startupNote_ = "GPU load failed";
+            }
+        }
+        if (shouldStop()) {
+            return;
+        }
+        if (gpuLoaded_) {
+            gpuMs = medianLatencyMs(gpuNet_, shouldStop);
+            // A stop cuts the timing short, which is no failure: the GPU net, slow to load on some phones, stays loaded.
+            if (gpuMs < 0.0f && !shouldStop()) {
+                gpuNet_.clear();
+                gpuLoaded_ = false;
+                startupNote_ = "GPU timing failed";
+            }
         }
     }
     if (shouldStop()) {
         return;
     }
-    if (gpuLoaded_) {
-        gpuMs = medianLatencyMs(gpuNet_, shouldStop);
-        // A stop cuts the timing short, which is no failure: the GPU net, slow to load on some phones, stays loaded.
-        if (gpuMs < 0.0f && !shouldStop()) {
-            gpuNet_.clear();
-            gpuLoaded_ = false;
-        }
-    }
-    if (shouldStop()) {
-        return;
-    }
+    startupGpuMs_ = gpuMs;
 
-    bool useGpu = gpuLoaded_ && cpuMs > 0.0f && gpuMs < cpuMs * kGpuMustBeFasterBy;
+    // The preference decides what "faster" means: forced CPU never reaches here with a GPU
+    // net, forced GPU takes the GPU however slow, automatic keeps the 0.80 bar. The agreement
+    // check below still applies in every mode.
+    bool useGpu = gpuLoaded_ && useGpuBackend(cpuMs, gpuMs, true, preference);
     if (useGpu && !gpuAnswersLikeCpu()) {
         // Fast and wrong is no use: the detector would see nobody, with nothing to say why.
         useGpu = false;
         gpuNet_.clear();
         gpuLoaded_ = false;
+        startupNote_ = "GPU answer disagreed with CPU";
     }
     useBackend(useGpu ? Backend::kVulkan : Backend::kCpu);
     LOGI("Backend: %s (CPU %.1f ms with %d threads, GPU %.1f ms)", backendName(), cpuMs,
