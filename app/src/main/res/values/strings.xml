@@ -166,6 +166,9 @@
     <string name="s_detect_with">Find targets with</string>
     <string name="s_detect_model">Model</string>
     <string name="s_detect_colour">Colour</string>
+    <string name="s_detector_backend">Detector backend</string>
+    <string name="s_backend_cpu">CPU</string>
+    <string name="s_backend_gpu">GPU</string>
     <string name="s_detect_footer">A model recognises people. Colour is experimental: it looks for one colour, such as the outline a game draws round enemies, and needs no model. The choice is taken when you press Start.</string>
     <string name="s_colour_footer">Colour detection needs no model. Press Start, open the in-game menu, press Learn colour and tap the colour of an enemy\'s outline inside the blue square. A colour that is also in the scenery or on the screen\'s buttons gives false targets. The choice is taken when you press Start.</string>
     <string name="s_colour_tolerance">Colour tolerance</string>

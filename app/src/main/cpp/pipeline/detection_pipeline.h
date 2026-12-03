@@ -15,6 +15,7 @@
 #include "../core/camera_motion.h"
 #include "../core/colour_blobs.h"
 #include "../core/detection_batch.h"
+#include "../core/detector_backend.h"
 #include "../core/frame_thinner.h"
 #include "../core/gate_policy.h"
 #include "../core/global_motion.h"
@@ -137,6 +138,13 @@ public:
     /// the model having an ignore class: the ignore class only suppresses bodies, never heads,
     /// and the marker check covers both.
     void setIgnoreTeammates(bool on) { ignoreTeammates_.store(on, std::memory_order_relaxed); }
+
+    /// The player's choice of processor for the detector: 0 automatic, 1 CPU, 2 GPU
+    /// (DetectorBackendPreference). Read when the pipeline starts; a forced backend never flips
+    /// mid-session. Thread safe; out-of-range values are brought into range.
+    void setDetectorBackend(int preference) {
+        detectorBackend_.store(clampDetectorBackendPreference(preference), std::memory_order_relaxed);
+    }
 
     /// The most detections a second to run, for when the phone is getting hot. Zero or less lifts the limit. Thread safe.
     /// The camera is looked at no more often than that either.
@@ -261,6 +269,7 @@ private:
     std::atomic<float> confidence_{0.5f};
     std::atomic<bool> ignoreOwnCharacter_{true};
     std::atomic<bool> ignoreTeammates_{true};
+    std::atomic<int> detectorBackend_{0};   ///< The player's choice of processor: 0 automatic, 1 CPU, 2 GPU.
     /// The loaded model has no ignore class, so detections where the player's own character
     /// stands are left out before they reach the tracker. Set when the profile changes, while
     /// stopped; read on the pipeline thread.

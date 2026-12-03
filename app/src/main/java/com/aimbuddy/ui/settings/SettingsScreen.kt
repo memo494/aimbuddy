@@ -284,6 +284,14 @@ private fun DetectionGroup(settings: SettingsView, actions: SettingsActions) {
                 onSelect = { actions.set("detector", it.toString()) },
             )
         }
+        row {
+            SegmentedRow(
+                title = stringResource(R.string.s_detector_backend),
+                options = listOf(stringResource(R.string.s_automatic), stringResource(R.string.s_backend_cpu), stringResource(R.string.s_backend_gpu)),
+                selected = settings.int("detectorBackend", 0).coerceIn(0, 2),
+                onSelect = { actions.set("detectorBackend", it.toString()) },
+            )
+        }
         if (byColour) {
             row {
                 val tolerance = settings.float("colourTolerance", 14f)
