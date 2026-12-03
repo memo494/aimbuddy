@@ -95,6 +95,18 @@ void drawStaticOverlay(Frame& frame) {
     }
 }
 
+/// A scope's crosshair: bright lines spanning the whole frame through its centre, glued to the
+/// screen while the scene slides underneath. Unlike the game's small hipfire cross, these lines
+/// cover the full height and width of the frame the estimator sees.
+void drawScopeReticle(Frame& frame) {
+    for (int i = 0; i < kSide; ++i) {
+        for (int t = -1; t <= 1; ++t) {
+            frame.set(kSide / 2 + t, i, 250.0f);
+            frame.set(i, kSide / 2 + t, 250.0f);
+        }
+    }
+}
+
 /// A bright block that moves by itself, like an enemy running across the view.
 void drawMover(Frame& frame, int left, int top) {
     for (int y = top; y < top + 80; ++y) {
@@ -430,4 +442,61 @@ TEST(global_motion_reads_a_region_of_a_new_size_as_a_fresh_start) {
         same += (a.dx == b.dx && a.dy == b.dy && a.quality == b.quality) ? 1 : 0;
     }
     CHECK(same == 6);
+}
+
+TEST(global_motion_reads_the_shift_at_once_when_the_reticle_is_seeded_as_static) {
+    // The scene slides by (12, -7) a frame. After a few plain frames the player scopes in: a
+    // bright crosshair spanning the whole frame appears and stays glued to the centre. Without
+    // seeding, the first comparisons with the reticle in both frames are fooled by it; seeded,
+    // the first such shift is already the scene's own.
+    const Texture texture(3);
+    GlobalMotionEstimator seeded;
+    GlobalMotionEstimator unseeded;
+    GlobalShift seededFirst, unseededFirst;
+    for (int frame = 0; frame < 9; ++frame) {
+        Frame image = renderScene(texture, 12.0f * static_cast<float>(frame), -7.0f * static_cast<float>(frame));
+        if (frame >= 6) {
+            drawScopeReticle(image);
+        }
+        seeded.seedStaticReticle();
+        const GlobalShift s = seeded.push(image.rgba.data(), kSide, kSide * 4);
+        const GlobalShift u = unseeded.push(image.rgba.data(), kSide, kSide * 4);
+        if (frame == 7) {   // first comparison with the reticle in both frames
+            seededFirst = s;
+            unseededFirst = u;
+        }
+    }
+    std::printf("    reticle first shift: seeded (%.1f, %.1f) q=%.2f, unseeded (%.1f, %.1f) q=%.2f\n", seededFirst.dx,
+                seededFirst.dy, seededFirst.quality, unseededFirst.dx, unseededFirst.dy, unseededFirst.quality);
+    CHECK_NEAR(seededFirst.dx, 12.0, 1.0);
+    CHECK_NEAR(seededFirst.dy, -7.0, 1.0);
+    CHECK(seededFirst.quality > 0.4f);
+    // The unseeded reading is pulled towards zero by the crosshair that stayed put.
+    CHECK(std::fabs(unseededFirst.dx) + std::fabs(unseededFirst.dy) <
+          std::fabs(seededFirst.dx) + std::fabs(seededFirst.dy) - 1.0f);
+}
+
+TEST(global_motion_forgets_a_seeded_reticle_once_the_scope_is_gone) {
+    // Seed, then slide with the reticle on (scoped), then slide the same scene without it
+    // (scoped out): the shift keeps being read, so the seeded pixels decayed instead of
+    // blinding the centre for good.
+    const Texture texture(3);
+    GlobalMotionEstimator estimator;
+    GlobalShift result;
+    for (int frame = 0; frame < 9; ++frame) {
+        Frame image = renderScene(texture, 12.0f * static_cast<float>(frame), -7.0f * static_cast<float>(frame));
+        if (frame >= 6) {
+            drawScopeReticle(image);
+        }
+        estimator.seedStaticReticle();
+        result = estimator.push(image.rgba.data(), kSide, kSide * 4);
+    }
+    CHECK_NEAR(result.dx, 12.0, 1.0);
+    for (int frame = 9; frame < 15; ++frame) {
+        Frame image = renderScene(texture, 12.0f * static_cast<float>(frame), -7.0f * static_cast<float>(frame));
+        result = estimator.push(image.rgba.data(), kSide, kSide * 4);
+    }
+    CHECK_NEAR(result.dx, 12.0, 1.0);
+    CHECK_NEAR(result.dy, -7.0, 1.0);
+    CHECK(result.quality > 0.4f);
 }

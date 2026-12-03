@@ -73,6 +73,17 @@ public:
     /// The reduced picture of the frame pushed last.
     const std::array<float, kGrid * kGrid>& lastGrey() const { return previousGrey_; }
 
+    /**
+     * Marks the scope reticle — the crosshair lines through the centre of the frame — as not
+     * moving with the scene, at once. Call when the player is looking through a scope: the
+     * reticle is glued to the screen, so it would otherwise pull the measured slide towards
+     * zero until the usual learning (~6 sliding looks) catches it. The band is three grid cells
+     * either side of the centre line, to cover the lines, their mil dots, and the blur the
+     * low-pass spreads them over. The score is set to exactly the ignored level, so it decays
+     * within a few sliding looks once the scope is gone and those pixels move with the scene again.
+     */
+    void seedStaticReticle();
+
     /// Forgets the previous frame.
     void reset();
 

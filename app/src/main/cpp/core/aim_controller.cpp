@@ -876,6 +876,11 @@ AimController::FingerStep AimController::planFingerStep(int64_t nowNs, const Cam
         return FingerStep();
     }
     const float blindness = motion_->blindness(nowNs);
+    // While scoped the scene moves faster per pixel of target motion (the same world speed is
+    // more screen pixels at a zoom), so the finger must be allowed bigger steps and a stronger
+    // recoil drag: both scale by the same 2.0 starting factor the reach and the detector's
+    // region use. The speed cap below still bounds the overall motion.
+    const float zoomScale = motion_->isScoped() ? kScopedFovScale : 1.0f;
     const float gainX = std::clamp(response.gainX, 0.05f, 100.0f);
     const float gainY = std::clamp(response.gainY, 0.05f, 100.0f);
     const float yDirection = response.invertY ? -1.0f : 1.0f;
@@ -911,7 +916,7 @@ AimController::FingerStep AimController::planFingerStep(int64_t nowNs, const Cam
     // answer it; this open-loop pull does, at a rate the player tunes per weapon. Off (0) by
     // default, so it changes nothing until the player sets it.
     if (settings_.recoilControlPxS > 0.0f) {
-        step.y += settings_.recoilControlPxS * dt * yDirection;
+        step.y += settings_.recoilControlPxS * zoomScale * dt * yDirection;
     }
 
     // A speed limit keeps a big error from becoming a sudden flick.
@@ -942,8 +947,10 @@ AimController::FingerStep AimController::planFingerStep(int64_t nowNs, const Cam
 
     // Independently damp acceleration on X and Y, then apply absolute per-update caps. Vertical
     // filtering is deliberately stronger, and no invalid detector/gain result can reach dispatch.
-    step.x = stableAxisStep(step.x, previousStepX_, settings_.maxFingerStepXPx, settings_.smoothingTimeXS, dt);
-    step.y = stableAxisStep(step.y, previousStepY_, settings_.maxFingerStepYPx, settings_.smoothingTimeYS, dt);
+    // While scoped the caps scale by the zoom factor, so a vertical correction that needs 12 px
+    // a step at 4x is not squeezed through the 6 px hipfire cap.
+    step.x = stableAxisStep(step.x, previousStepX_, settings_.maxFingerStepXPx * zoomScale, settings_.smoothingTimeXS, dt);
+    step.y = stableAxisStep(step.y, previousStepY_, settings_.maxFingerStepYPx * zoomScale, settings_.smoothingTimeYS, dt);
     previousStepX_ = pursuit.onTarget() ? 0.0f : step.x;
     previousStepY_ = pursuit.onTarget() ? 0.0f : step.y;
     return step;

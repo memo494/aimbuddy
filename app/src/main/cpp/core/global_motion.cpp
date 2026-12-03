@@ -169,6 +169,24 @@ void GlobalMotionEstimator::reset() {
     staticScore_.fill(0);
 }
 
+void GlobalMotionEstimator::seedStaticReticle() {
+    // The reticle's lines run through the centre of the frame, three grid cells either side of
+    // the centre line to cover the lines, their mil dots, and the blur the low-pass spreads
+    // them over at this reduction. Only the cross is seeded: the scope's dark ring is flat, so
+    // it says nothing about the slide either way. Set to exactly the ignored level: while scoped
+    // the lines stay put and keep proving it, and once the scope is gone the score decays within
+    // a few sliding looks instead of blinding the centre for good.
+    constexpr int kReticleHalfWidth = 3;
+    for (int i = 0; i < kGrid; ++i) {
+        for (int y = kGrid / 2 - kReticleHalfWidth; y <= kGrid / 2 + kReticleHalfWidth; ++y) {
+            staticScore_[static_cast<size_t>(y) * kGrid + i] = static_cast<uint8_t>(kStaticIgnored);
+        }
+        for (int x = kGrid / 2 - kReticleHalfWidth; x <= kGrid / 2 + kReticleHalfWidth; ++x) {
+            staticScore_[static_cast<size_t>(i) * kGrid + x] = static_cast<uint8_t>(kStaticIgnored);
+        }
+    }
+}
+
 void GlobalMotionEstimator::reduceToGrey(const uint8_t* rgba, int side, int strideBytes) {
     // Each grid pixel is the average of a few samples spread over its block of the frame.
     constexpr int kSamplesPerAxis = 3;
