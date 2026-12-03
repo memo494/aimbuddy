@@ -466,6 +466,13 @@ void DetectionPipeline::measureCameraMotion(const RoiFrame& frame) {
         const float top = (view.centerY - view.height * 0.5f) * captureOfScreen - static_cast<float>(frame.roi.y);
         movers[moverCount++] = {left, top, left + view.width * captureOfScreen, top + view.height * captureOfScreen};
     }
+    // While scoped the reticle is glued to the screen: seed its pixels as static at once instead
+    // of waiting for the usual learning, so the first measured slide after scoping in is not
+    // pulled towards zero by the crosshair. Seeding runs before every look while scoped, so a
+    // change of region size (which clears the scores) cannot leave the reticle unmasked.
+    if (cameraMotion_->isScoped()) {
+        sceneMotion_.seedStaticReticle();
+    }
     const GlobalShift shift = sceneMotion_.push(frame.rgba.data(), frame.roi.side, frame.roi.side * 4, movers, moverCount);
     if (lastFrameNs_ > 0) {
         // The measurement is in capture pixels; everything else works in screen pixels.

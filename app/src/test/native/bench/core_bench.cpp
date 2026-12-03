@@ -947,6 +947,38 @@ simulation::SimulatedGame::Path scopedStrafe() {
     };
 }
 
+/// A target strafing up and down, turning every 0.5 s, at 200 px/s hipfire and 800 px/s while
+/// scoped: the vertical twin of scopedStrafe, for the per-step Y cap, which is the tight one
+/// (6 px a step hipfire). Scoped, the finger must move 800 / 0.75 = 1067 px/s to keep up —
+/// 8.5 px a step, past the hipfire cap and inside the doubled scoped one.
+simulation::SimulatedGame::Path scopedVerticalStrafe() {
+    return [](float t, float* x, float* y) {
+        float pos = 0.0f;
+        float legStart = 0.0f;
+        int leg = 0;
+        while (legStart < t) {
+            const float legEnd = std::min(legStart + 0.5f, t);
+            const float mid = legStart + (legEnd - legStart) * 0.5f;
+            const bool scoped = (mid >= 2.0f && mid < 5.0f) || mid >= 7.0f;
+            const float speed = (scoped ? 800.0f : 200.0f) * (leg % 2 == 0 ? 1.0f : -1.0f);
+            pos += speed * (legEnd - legStart);
+            legStart = legEnd;
+            ++leg;
+        }
+        *x = 1200.0f;
+        *y = 540.0f + pos;
+    };
+}
+
+/// One variant of the scoped scenario: which way the target moves, and whether the view climbs
+/// (recoil) while scoped.
+struct ScopedVariant {
+    const char* name;
+    simulation::SimulatedGame::Path path;
+    float recoilPxS = 0.0f;   ///< Recoil control set on the assist (0 = off).
+    float climbPxS = 0.0f;    ///< How fast the view climbs while scoped (0 = still).
+};
+
 /// Whether the player is scoped at a time in seconds, in the scoped scenario: in at 2 s and
 /// again at 7 s, out at 5 s.
 bool scopedAt(float t) {
@@ -954,19 +986,24 @@ bool scopedAt(float t) {
 }
 
 /// How the aim did in the scoped scenario: the RMS error in the 2 s after each scope-in, how
-/// long after the second scope-in the gain in use settled on the scoped value (0.75), and how
-/// many locks were lost in those 2 s.
+/// long after the second scope-in the gain in use settled on the scoped value (0.75), how
+/// many locks were lost in those 2 s, how far the finger travelled in them, and the lowest
+/// camera confidence there (the travel-cap floor's job is to keep the finger moving when the
+/// confidence dips after the step).
 struct ScopedScore {
     double rmsFirstS = 0.0;
     double rmsSecondS = 0.0;
     double settleS = -1.0;
     double lockLosses = 0.0;
+    double travelSecondS = 0.0;
+    double minConfidenceSecondS = 0.0;
 };
 
 /// Runs one scoped case with each seed and averages what the aim did. With `told` the assist is
 /// told when the player scopes in and out, so it can switch to the gain it learned while scoped;
 /// without it the assist never hears about the scope and re-learns the gain blind, as before.
-ScopedScore runScopedCase(const simulation::SimulatedGame::Truth& phoneTruth, bool told) {
+/// `variant` picks the target's motion and the recoil climb (both 0 for the plain horizontal case).
+ScopedScore runScopedCase(const simulation::SimulatedGame::Truth& phoneTruth, bool told, const ScopedVariant& variant) {
     ScopedScore total;
     double settleSum = 0.0;
     int settled = 0;
@@ -977,7 +1014,18 @@ ScopedScore runScopedCase(const simulation::SimulatedGame::Truth& phoneTruth, bo
         if (told) {
             truth.scopedAt = scopedAt;
         }
-        simulation::SimulatedGame game(truth, simulation::baseSettings(), scopedStrafe(), seed);
+        if (variant.climbPxS > 0.0f) {
+            // Sustained fire while scoped: the view climbs steadily, so the target slides down
+            // the screen and only a downward drag on the finger (the recoil control) holds it.
+            const float climb = variant.climbPxS;
+            truth.playerTurn = [climb](float t, float* speedX, float* speedY) {
+                *speedX = 0.0f;
+                *speedY = scopedAt(t) ? climb : 0.0f;
+            };
+        }
+        simulation::AimSettings settings = simulation::baseSettings();
+        settings.recoilControlPxS = variant.recoilPxS;
+        simulation::SimulatedGame game(truth, settings, variant.path, seed);
         double firstSquares = 0.0;
         double secondSquares = 0.0;
         int firstSamples = 0;
@@ -988,6 +1036,9 @@ ScopedScore runScopedCase(const simulation::SimulatedGame::Truth& phoneTruth, bo
         uint64_t lostAt9 = 0;
         bool readAt7 = false;
         bool readAt9 = false;
+        double travelAt7 = -1.0;          // finger travel (camera px) at the window's edges
+        double travelAt9 = -1.0;
+        float minConfidence = 1.0f;       // lowest camera confidence inside the window
         game.run(10.0f, [&](float t, float errorX, float errorY) {
             const double distanceSq = static_cast<double>(errorX) * errorX + static_cast<double>(errorY) * errorY;
             if (t >= 2.0f && t < 4.0f) {
@@ -998,6 +1049,10 @@ ScopedScore runScopedCase(const simulation::SimulatedGame::Truth& phoneTruth, bo
                 secondSquares += distanceSq;
                 ++secondSamples;
                 secondGains.push_back(game.camera().response().gainX);
+                minConfidence = std::min(minConfidence, game.camera().confidence());
+                if (travelAt7 < 0.0) {
+                    travelAt7 = game.cameraTravelByAssistPx();
+                }
                 if (!readAt7) {
                     lostAt7 = game.tracker().lockLost();
                     readAt7 = true;
@@ -1007,10 +1062,15 @@ ScopedScore runScopedCase(const simulation::SimulatedGame::Truth& phoneTruth, bo
                 lostAt9 = game.tracker().lockLost();
                 readAt9 = true;
             }
+            if (t >= 9.0f && travelAt9 < 0.0) {
+                travelAt9 = game.cameraTravelByAssistPx();
+            }
         });
         total.rmsFirstS += std::sqrt(firstSquares / std::max(firstSamples, 1));
         total.rmsSecondS += std::sqrt(secondSquares / std::max(secondSamples, 1));
         total.lockLosses += static_cast<double>(lostAt9 - lostAt7);
+        total.travelSecondS += travelAt9 - travelAt7;
+        total.minConfidenceSecondS += minConfidence;
         // The first instant after 7 s from which the gain in use stays within 10% of the true
         // scoped gain (0.75) to the end of the window.
         float settle = -1.0f;
@@ -1034,6 +1094,8 @@ ScopedScore runScopedCase(const simulation::SimulatedGame::Truth& phoneTruth, bo
     total.rmsFirstS /= seeds;
     total.rmsSecondS /= seeds;
     total.lockLosses /= seeds;
+    total.travelSecondS /= seeds;
+    total.minConfidenceSecondS /= seeds;
     total.settleS = settled > 0 ? settleSum / settled : -1.0;
     return total;
 }
@@ -1053,19 +1115,38 @@ void benchScoped() {
         {"15/s, 70 ms", phoneDetecting(66, 70, 3.0f)},
         {"8/s, 124 ms", phoneDetecting(125, 124, 3.5f)},
     };
-    std::printf("\n| told about the scope | detections | RMS after 1st scope-in | RMS after 2nd scope-in | gain settles after 2nd | locks lost after 2nd |\n");
-    std::printf("| --- | --- | ---: | ---: | ---: | ---: |\n");
+    std::printf("\n| told about the scope | detections | RMS after 1st scope-in | RMS after 2nd scope-in | gain settles after 2nd | locks lost after 2nd | travel after 2nd | min confidence after 2nd |\n");
+    std::printf("| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |\n");
+    const ScopedVariant horizontal{"strafe, horizontal", scopedStrafe()};
     for (const bool told : {false, true}) {
         for (const Phone& phone : phones) {
-            const ScopedScore score = runScopedCase(phone.truth, told);
+            const ScopedScore score = runScopedCase(phone.truth, told, horizontal);
             char settle[24];
             if (score.settleS < 0.0) {
                 std::snprintf(settle, sizeof(settle), "never");
             } else {
                 std::snprintf(settle, sizeof(settle), "%.2f s", score.settleS);
             }
-            std::printf("| %-20s | %-11s | %6.1f px | %6.1f px | %11s | %5.1f |\n", told ? "yes (per-state gain)" : "no (as before)",
-                        phone.name, score.rmsFirstS, score.rmsSecondS, settle, score.lockLosses);
+            std::printf("| %-20s | %-11s | %6.1f px | %6.1f px | %11s | %5.1f | %8.0f px | %5.2f |\n", told ? "yes (per-state gain)" : "no (as before)",
+                        phone.name, score.rmsFirstS, score.rmsSecondS, settle, score.lockLosses, score.travelSecondS,
+                        score.minConfidenceSecondS);
+        }
+    }
+
+    // The same scope-ins, told, for the two cases the per-step Y cap and the recoil drag decide:
+    // a target strafing up and down (the Y cap is the tight one), and a still target while the
+    // view climbs 800 px/s under sustained fire (recoil control 400 px/s, doubled while scoped).
+    std::printf("\n| case | detections | RMS after 1st scope-in | RMS after 2nd scope-in | locks lost after 2nd |\n");
+    std::printf("| --- | --- | ---: | ---: | ---: |\n");
+    const ScopedVariant variants[] = {
+        {"strafe, vertical", scopedVerticalStrafe()},
+        {"still, climb 800 px/s", simulation::stationary(0.0f, 0.0f), 400.0f, 800.0f},
+    };
+    for (const ScopedVariant& variant : variants) {
+        for (const Phone& phone : phones) {
+            const ScopedScore score = runScopedCase(phone.truth, true, variant);
+            std::printf("| %-22s | %-11s | %6.1f px | %6.1f px | %5.1f |\n", variant.name, phone.name, score.rmsFirstS,
+                        score.rmsSecondS, score.lockLosses);
         }
     }
 }

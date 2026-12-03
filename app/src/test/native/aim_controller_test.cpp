@@ -1201,3 +1201,76 @@ TEST(trigger_tap_mode_taps_repeatedly_while_on_target) {
     CHECK(count.downs == 5);
     CHECK(count.ups == 5);
 }
+
+TEST(a_scoped_finger_may_take_bigger_vertical_steps_than_a_hipfire_one) {
+    // The same enormous vertical error, once hipfire and once scoped: scoping in lifts the
+    // per-step Y cap from 6 px to 12 px, so the first vertical move is bigger, and still
+    // bounded by the doubled cap.
+    auto firstVerticalMove = [](bool scoped) {
+        AimSettings settings = baseSettings();
+        settings.fovRadiusPx = 20000.0f;    // let the fixture acquire its deliberately enormous target
+        settings.anchorRadiusPx = 100000.0f;  // isolate delta limiting from the normal touch-area re-centre
+        CameraMotion motion;
+        motion.setPrior({1.5f, 1.5f, 0.05f, false}, false);
+        motion.setScoped(scoped);
+        AimController controller(settings, &motion);
+        controller.setCrosshair(1200.0f, 540.0f);
+        Tracker tracker;
+        const ModelProfile profile = ModelProfile::defaultsFor(1);
+        controller.setCrosshair(1200.0f, -200000.0f);
+        prepareLargeTarget(&controller, &tracker, profile);
+        controller.setCrosshair(1200.0f, 540.0f);
+        const float fingerY = settings.anchorY;
+        for (int i = 0; i < 50; ++i) {
+            const AimOutput out = controller.step((108 + i * 8) * kMs, tracker, profile, PlayerInput());
+            if (out.action == AimAction::kTouchMove) {
+                return std::fabs(out.y - fingerY);
+            }
+        }
+        return -1.0f;
+    };
+    const float hipfire = firstVerticalMove(false);
+    const float scoped = firstVerticalMove(true);
+    std::printf("    first vertical move: hipfire %.1f px, scoped %.1f px\n", hipfire, scoped);
+    CHECK(hipfire > 0.0f);
+    CHECK(scoped > 0.0f);
+    CHECK(hipfire <= 6.0f);    // the hipfire Y cap
+    CHECK(scoped > hipfire);   // scoping in lifts the cap
+    CHECK(scoped <= 12.0f);    // ...to twice the hipfire cap
+}
+
+TEST(recoil_control_pulls_twice_as_hard_while_scoped) {
+    // The same engagement with recoil control set, once hipfire and once scoped: the scoped
+    // run pulls the finger clearly further down, because the same climb is twice as many
+    // pixels at a zoom.
+    auto runEngagement = [](bool scoped) {
+        AimSettings settings = baseSettings();
+        settings.zone = AimZone::kCenter;
+        settings.anchorRadiusPx = 100000.0f;
+        settings.recoilControlPxS = 400.0f;
+        CameraMotion motion;
+        motion.setPrior({1.5f, 1.5f, 0.05f, false}, false);
+        motion.setScoped(scoped);
+        AimController controller(settings, &motion);
+        controller.setCrosshair(1200.0f, 525.0f);   // target centre (540) sits 15 px below
+        Tracker tracker;
+        const ModelProfile profile = ModelProfile::defaultsFor(1);
+        for (int i = 0; i < 6; ++i) {
+            Detection d;
+            d.x = 1170.0f;
+            d.y = 450.0f;
+            d.width = 60.0f;
+            d.height = 180.0f;
+            d.score = 0.9f;
+            tracker.update(&d, 1, i * 16 * kMs, nullptr);
+        }
+        for (int i = 0; i < 12; ++i) {
+            controller.step((100 + i * 16) * kMs, tracker, profile, PlayerInput());
+        }
+        return controller.telemetry().fingerY;
+    };
+    const float hipfire = runEngagement(false);
+    const float scoped = runEngagement(true);
+    std::printf("    recoil fingerY: hipfire %.1f px, scoped %.1f px\n", hipfire, scoped);
+    CHECK(scoped > hipfire + 10.0f);
+}
