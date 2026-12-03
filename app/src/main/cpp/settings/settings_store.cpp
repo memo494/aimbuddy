@@ -45,6 +45,7 @@ void visitFields(Settings_& s, Visitor&& visit) {
     visit("detectionZoneRadius", s.detectionZoneRadius);
     visit("ignoreOwnCharacter", s.ignoreOwnCharacter);
     visit("ignoreTeammates", s.ignoreTeammates);
+    visit("processor", s.processor);
     visit("detector", s.detector);
     visit("colourLearned", s.colourLearned);
     visit("colourHue", s.colourHue);
@@ -207,6 +208,7 @@ void Settings::clamp() {
     snapLineFrom = std::clamp(snapLineFrom, 0, 2);
     confidence = clampTo(confidence, 0.1f, 0.95f);
     detectionZoneRadius = clampTo(detectionZoneRadius, 100.0f, 650.0f);
+    processor = std::clamp(processor, 0, 2);
     detector = std::clamp(detector, 0, 1);
     colourHue = std::fmod(std::fmod(colourHue, 360.0f) + 360.0f, 360.0f);   // round the colour wheel, not clamped to its ends
     colourSaturation = clampTo(colourSaturation, 0.1f, 1.0f);

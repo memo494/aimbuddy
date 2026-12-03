@@ -1171,6 +1171,44 @@ bool drawColourSection(Settings& s) {
     return changed;
 }
 
+/**
+ * The processor the model runs on, as three buttons side by side: one tap switches, even in a match
+ * (a combo box would take two). Under them, the processor actually in use, since a GPU that cannot
+ * run the model falls back to the CPU and the player should see that.
+ */
+bool drawProcessorRow(Settings& s) {
+    ImGui::TextUnformatted(T(Key::Processor));
+    const char* names[] = {T(Key::ProcessorAuto), "CPU", "GPU"};
+    const float spacing = ImGui::GetStyle().ItemSpacing.x;
+    const float width = (menu::ContentWidth() - 2.0f * spacing) / 3.0f;
+    bool changed = false;
+    for (int i = 0; i < 3; ++i) {
+        if (i > 0) {
+            ImGui::SameLine(0.0f, spacing);
+        }
+        const bool selected = s.processor == i;
+        if (selected) {
+            ImGui::PushStyleColor(ImGuiCol_Button, ImGui::GetStyleColorVec4(ImGuiCol_CheckMark));
+            ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImGui::GetStyleColorVec4(ImGuiCol_CheckMark));
+        }
+        ImGui::PushID(i);
+        if (ImGui::Button(names[i], ImVec2(width, 0.0f)) && !selected) {
+            s.processor = i;
+            changed = true;
+        }
+        ImGui::PopID();
+        if (selected) {
+            ImGui::PopStyleColor(2);
+        }
+    }
+    const aimbuddy::DetectionPipeline::Stats stats = aimbuddy::pipeline().stats();
+    if (stats.backend[0] != '\0') {
+        ImGui::TextDisabled("%s: %s", T(Key::ProcessorNow), stats.backend);
+    }
+    menu::Footnote(T(Key::ProcessorHint));
+    return changed;
+}
+
 bool drawVisualsTab(Settings& s) {
     bool changed = false;
     changed |= ImGui::Checkbox(T(Key::ShowLabels), &s.showLabels);
@@ -1185,6 +1223,11 @@ bool drawVisualsTab(Settings& s) {
     changed |= ImGui::Checkbox(T(Key::ShowCount), &s.showCount);
     changed |= ImGui::Checkbox(T(Key::ShowPerformance), &s.showPerformance);
     ImGui::Separator();
+
+    if (!aimbuddy::pipeline().detectsByColour()) {
+        changed |= drawProcessorRow(s);
+        ImGui::Separator();
+    }
 
     changed |= ImGui::ColorEdit3(T(Key::BoxColor), s.boxColor, ImGuiColorEditFlags_NoInputs);
     changed |= menu::SliderInt(T(Key::BoxThickness), &s.boxThickness, 1, 6, "%d");

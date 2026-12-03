@@ -160,8 +160,17 @@ Detector* DetectionPipeline::activeTfliteDetector() {
     return tfliteDetector_.get();
 }
 
-void DetectionPipeline::chooseTfliteBackend() {
+GateMeasurement DetectionPipeline::chooseTfliteBackend(Processor processor) {
     useLitertGpu_ = false;
+    GateMeasurement m;
+    if (processor == Processor::kCpu) {
+        tfliteVerdict_ = decideBackend(processor, m, kLiteRtMustBeFasterBy);
+        return m;
+    }
+    if (processor == Processor::kGpu && !litertGpuDetector_) {
+        // A choice made in the settings is a fresh try, even after a failed load.
+        litertGpuAttempted_ = false;
+    }
     if (!litertGpuAttempted_) {
         litertGpuAttempted_ = true;
         auto candidate = std::make_unique<LiteRtGpuDetector>();
@@ -177,34 +186,67 @@ void DetectionPipeline::chooseTfliteBackend() {
             LOGI("LiteRT detector unavailable (%s); TFLite CPU stays", candidate->error().c_str());
         }
     }
-    if (!litertGpuDetector_ || !litertGpuDetector_->isLoaded() || !tfliteDetector_ ||
-        !tfliteDetector_->isLoaded()) {
-        return;
-    }
-    if (litertGpuDetector_->inputSize() != tfliteDetector_->inputSize() ||
-        litertGpuDetector_->outputRows() != tfliteDetector_->outputRows() ||
-        litertGpuDetector_->outputCols() != tfliteDetector_->outputCols()) {
+    const bool ready = litertGpuDetector_ && litertGpuDetector_->isLoaded() && tfliteDetector_ &&
+                       tfliteDetector_->isLoaded() &&
+                       litertGpuDetector_->inputSize() == tfliteDetector_->inputSize() &&
+                       litertGpuDetector_->outputRows() == tfliteDetector_->outputRows() &&
+                       litertGpuDetector_->outputCols() == tfliteDetector_->outputCols();
+    if (ready) {
+        const RoiFrame probe = makeAgreementProbeFrame(tfliteDetector_->inputSize());
+        m.cpuMs = medianTfliteDetectMs(tfliteDetector_.get(), probe);
+        if (!running_.load(std::memory_order_acquire)) return m;
+        m.gpuMs = medianTfliteDetectMs(litertGpuDetector_.get(), probe);
+        if (!running_.load(std::memory_order_acquire)) return m;
+        m.gpuReady = m.gpuMs > 0.0f;
+        if (m.gpuReady) {
+            // Parity on the same probe picture, raw outputs, like the NCNN GPU check.
+            m.agreement = tfliteOutputsAgree(probe, &m.agreementError) ? 1 : 0;
+        }
+    } else if (litertGpuDetector_ && litertGpuDetector_->isLoaded()) {
         LOGI("LiteRT output shape differs from TFLite CPU; TFLite CPU stays");
+    }
+    tfliteVerdict_ = decideBackend(processor, m, kLiteRtMustBeFasterBy);
+    useLitertGpu_ = tfliteVerdict_.useGpu;
+    LOGI("LiteRT backend: %s (TFLite CPU %.1f ms, LiteRT %.1f ms): %s", useLitertGpu_ ? "LiteRT" : "TFLite CPU",
+         m.cpuMs, m.gpuMs, tfliteVerdict_.reason);
+    return m;
+}
+
+void DetectionPipeline::applyProcessor(Processor processor) {
+    appliedProcessor_ = processor;
+    gatePolicy_ = GatePolicy();   // a new baseline for the backend now in use
+    const auto shouldStop = [this] { return !running_.load(std::memory_order_acquire); };
+    GateMeasurement m;
+    const char* reason = "";
+    const char* backend = "";
+    const char* gpuName = "";
+    if (tfliteDetector_ && tfliteDetector_->isLoaded()) {
+        m = chooseTfliteBackend(processor);
+        reason = tfliteVerdict_.reason;
+        backend = activeTfliteDetector()->backendName();
+        gpuName = litertGpuDetector_ ? litertGpuDetector_->backendName() : "LiteRT not loaded";
+    } else if (detector_.isLoaded()) {
+        m = detector_.chooseBackend(processor, shouldStop);
+        reason = detector_.lastVerdict().reason;
+        backend = detector_.backendName();
+        gpuName = detector_.gpuDeviceName();
+    } else {
         return;
     }
-    const RoiFrame probe = makeAgreementProbeFrame(tfliteDetector_->inputSize());
-    const float cpuMs = medianTfliteDetectMs(tfliteDetector_.get(), probe);
-    if (!running_.load(std::memory_order_acquire)) return;
-    const float litertMs = medianTfliteDetectMs(litertGpuDetector_.get(), probe);
-    if (!running_.load(std::memory_order_acquire)) return;
-    if (cpuMs <= 0.0f || litertMs <= 0.0f) {
-        LOGI("LiteRT timing failed; TFLite CPU stays");
+    if (shouldStop()) {
         return;
     }
-    // Parity on the same probe picture, raw outputs, like the NCNN GPU
-    // check: fast and wrong is no use.
-    float error = 0.0f;
-    const bool agree = tfliteOutputsAgree(probe, &error);
-    const bool useLitert = litertMs < cpuMs * kLiteRtMustBeFasterBy && agree;
-    LOGI("LiteRT backend: %s (TFLite CPU %.1f ms, %s %.1f ms, output %s, largest difference %.1f%% of the range)",
-         useLitert ? "LiteRT" : "TFLite CPU", cpuMs, litertGpuDetector_->backendName(), litertMs,
-         agree ? "matches" : "does not match", 100.0f * error);
-    useLitertGpu_ = useLitert;
+    backend_.store(backend, std::memory_order_relaxed);
+    char agreement[48] = "answer not checked";
+    if (m.agreement >= 0) {
+        std::snprintf(agreement, sizeof(agreement), "answer %s (%.1f%%)", m.agreement == 1 ? "matches" : "differs",
+                      100.0f * m.agreementError);
+    }
+    char line[320];
+    std::snprintf(line, sizeof(line), "Processor: %s -> %s, %s (CPU %.1f ms, GPU %.1f ms on %s, %s)",
+                  processorName(processor), backend, reason, m.cpuMs, m.gpuMs, gpuName, agreement);
+    keepSessionLine(line);
+    LOGI("%s", line);
 }
 
 float DetectionPipeline::medianTfliteDetectMs(Detector* detector, const RoiFrame& probe) {
@@ -237,7 +279,8 @@ bool DetectionPipeline::tfliteOutputsAgree(const RoiFrame& probe, float* error) 
 }
 
 void DetectionPipeline::maybeRetimeGate(int64_t nowNs) {
-    if (detectsByColour()) {
+    // A processor the player chose is kept: only Automatic is ever re-timed.
+    if (detectsByColour() || appliedProcessor_ != Processor::kAuto) {
         return;
     }
     const bool ncnn = detector_.isLoaded();
@@ -413,6 +456,7 @@ void DetectionPipeline::applyConfidenceIfChanged(float& applied) {
     // The detector floor is the locked-low score, so a confirmed target's faint box reaches the
     // tracker at all. The tracker still only lets such a box keep a confirmed target alive.
     detector_.setMinScore(config.lockedLowScore);
+    teammateMinScore_ = config.lowScore;
     if (tfliteDetector_) {
         tfliteDetector_->setMinScore(config.lockedLowScore);
     }
@@ -733,12 +777,12 @@ void DetectionPipeline::recordStats(const DetectionBatch& batch, int64_t finishe
         const Stats snapshot = stats();
         // The line is kept for the session-log export whether or not logcat shows it: release
         // builds log errors only, so without the buffer there would be nothing to export.
-        char line[256];
+        char line[320];
         std::snprintf(line, sizeof(line),
-                      "Pipeline: %.1f detections/s, inference %.1f ms, frame age %.1f ms (copy %.1f ms, wait %.1f ms), %llu frames replaced, %s",
-                      snapshot.detectionsPerSecond, snapshot.inferenceMs, snapshot.frameAgeMs,
-                      snapshot.copyMs, snapshot.waitMs,
-                      static_cast<unsigned long long>(snapshot.replacedFrames), snapshot.backend);
+                      "Pipeline: %.1f detections/s, inference %.1f ms, teammate check %.1f ms, frame age %.1f ms (copy %.1f ms, wait %.1f ms), %llu frames replaced, %s",
+                      snapshot.detectionsPerSecond, snapshot.inferenceMs,
+                      teammateMs_.load(std::memory_order_relaxed), snapshot.frameAgeMs, snapshot.copyMs,
+                      snapshot.waitMs, static_cast<unsigned long long>(snapshot.replacedFrames), snapshot.backend);
         keepSessionLine(line);
         LOGI("%s", line);
         // The sensitivity the aim planned with over the same five seconds, as a range: a look
@@ -802,17 +846,19 @@ void DetectionPipeline::run() {
     // to wait for the timing to end: it takes seconds on a slow phone.
     if (detectsByColour()) {
         backend_.store("Colour", std::memory_order_relaxed);
-    } else if (tfliteDetector_ && tfliteDetector_->isLoaded()) {
-        chooseTfliteBackend();
-        backend_.store(activeTfliteDetector()->backendName(), std::memory_order_relaxed);
     } else {
-        detector_.chooseBackend([this] { return !running_.load(std::memory_order_acquire); });
-        backend_.store(detector_.backendName(), std::memory_order_relaxed);
+        applyProcessor(processorFrom(processor_.load(std::memory_order_relaxed)));
     }
 
     DetectionBatch batch;
     float appliedConfidence = -1.0f;
     while (running_.load(std::memory_order_acquire)) {
+        // The player switched processor in the menu: move the model before the next frame.
+        const Processor requested = processorFrom(processor_.load(std::memory_order_relaxed));
+        if (requested != appliedProcessor_ && !detectsByColour()) {
+            applyProcessor(requested);
+            continue;
+        }
         const int64_t waitStartNs = steadyNowNs();
         RoiFrame* frame = capture_.mailbox().waitForLatest(kFrameWait);
         if (frame == nullptr) {
@@ -856,7 +902,13 @@ void DetectionPipeline::run() {
         // endRead() below: it reads the frame's pixels, and endRead() gives the slot back to the
         // capture thread. Skipped when the screen size is not known yet: with no scale factor,
         // the boxes cannot be mapped onto the frame's pixels.
+        //
+        // Only boxes that can start or confirm a target are checked (score at least the tracker's
+        // low score). The weaker ones, down to the locked-low floor, can only keep an already
+        // confirmed target alive, and there are many of them: checking them all cost most of the
+        // check's time. A teammate whose strong boxes are left out never becomes a target.
         if (ignoreTeammates_.load(std::memory_order_relaxed) && detected) {
+            const int64_t teammateStartNs = steadyNowNs();
             const CaptureGeometry geometry = capture_.geometry();
             const float screenPerCapture = geometry.screenPerCapture();
             if (geometry.isValid() && screenPerCapture > 0.0f && frame->roi.side > 0) {
@@ -870,12 +922,16 @@ void DetectionPipeline::run() {
                         detection.height / screenPerCapture,
                     };
                     const bool isHead = profile_.roleOf(detection.classId) == ClassRole::kHead;
-                    if (!hasTeammateMarker(frame->rgba.data(), frame->roi.side, box, isHead)) {
+                    if (detection.score < teammateMinScore_ ||
+                        !hasTeammateMarker(frame->rgba.data(), frame->roi.side, box, isHead)) {
                         batch.detections[kept++] = detection;
                     }
                 }
                 batch.count = kept;
             }
+            const float teammateMs = static_cast<float>(steadyNowNs() - teammateStartNs) * 1e-6f;
+            teammateMs_.store(smooth(teammateMs_.load(std::memory_order_relaxed), teammateMs),
+                              std::memory_order_relaxed);
         }
         capture_.mailbox().endRead();  // the pixels are consumed; let the capture thread reuse the slot
         if (!detected) {

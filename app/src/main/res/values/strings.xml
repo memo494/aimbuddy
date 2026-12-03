@@ -173,6 +173,7 @@
     <string name="s_zone">Detection area</string>
     <string name="s_ignore_own">Ignore your own character</string>
     <string name="s_ignore_own_subtitle">Only for models without their own ignore class. AimBuddy General already ignores you.</string>
+    <string name="s_processor">Detection runs on</string>
     <string name="s_ignore_teammates">Ignore teammates</string>
     <string name="s_ignore_teammates_subtitle">Leaves out anyone with a teammate\'s green number marker above their head, so the assist never aims at a friend. Works for any model.</string>
     <string name="s_aim_at">Aim at</string>

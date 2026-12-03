@@ -525,6 +525,8 @@ JNIEXPORT jboolean JNICALL Java_com_aimbuddy_NativeBridge_start(JNIEnv* /* env *
     });
     g_cameraMotion.clear();
     g_pipeline.setColourSink(keepLearnedColour);
+    // The processor is known before the thread starts, so it is not timed for Automatic first.
+    g_pipeline.setProcessor(settings.processor);
     g_pipeline.start();
     g_aimLoop.setConfigSource(makeAimLoopConfig);
     g_aimLoop.setLearnedSink(keepLearnedCamera);
@@ -637,6 +639,7 @@ Java_com_aimbuddy_NativeBridge_onFrame(JNIEnv* env, jclass /* clazz */, jobject 
     g_pipeline.setConfidenceThreshold(settings.confidence);
     g_pipeline.setIgnoreOwnCharacter(settings.ignoreOwnCharacter);
     g_pipeline.setIgnoreTeammates(settings.ignoreTeammates);
+    g_pipeline.setProcessor(settings.processor);
     g_pipeline.setColourTarget(makeColourTarget(settings));
     // The region is copied before this call returns, so the buffer can be recycled right away.
     g_pipeline.capture().setZoneRadius(settings.detectionZoneRadius);

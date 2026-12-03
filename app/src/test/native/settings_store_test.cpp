@@ -24,6 +24,7 @@ TEST(settings_survive_a_round_trip) {
     original.showAimReach = false;
     original.assistEnabled = true;
     original.detector = 1;
+    original.processor = 2;
     original.ignoreOwnCharacter = false;
     original.colourLearned = true;
     original.colourHue = 292.5f;
@@ -62,6 +63,7 @@ TEST(settings_survive_a_round_trip) {
     CHECK(!loaded.showDetectionArea && !loaded.showAimReach);
     CHECK(!loaded.assistEnabled);   // the assist is never saved: it starts off every run
     CHECK(loaded.detector == 1 && loaded.colourLearned);
+    CHECK(loaded.processor == 2);
     CHECK(!loaded.ignoreOwnCharacter);
     CHECK_NEAR(loaded.colourHue, 292.5, 1e-4);
     CHECK_NEAR(loaded.colourSaturation, 0.62, 1e-6);
@@ -408,4 +410,10 @@ TEST(what_was_learned_about_the_camera_is_kept_and_kept_in_range) {
     CHECK_NEAR(wild.learnedGainX, 40.0, 1e-6);
     CHECK_NEAR(wild.learnedGainY, 0.15, 1e-6);
     CHECK_NEAR(wild.learnedConfidence, 1.0, 1e-6);
+}
+
+TEST(settings_processor_is_kept_in_range) {
+    CHECK(SettingsStore::parse("processor=7\n").processor == 2);
+    CHECK(SettingsStore::parse("processor=-3\n").processor == 0);
+    CHECK(SettingsStore::parse("").processor == 0);   // a fresh install is Automatic
 }

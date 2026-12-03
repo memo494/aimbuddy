@@ -171,6 +171,7 @@
     <string name="s_zone">检测区域</string>
     <string name="s_ignore_own">忽略自己的角色</string>
     <string name="s_ignore_own_subtitle">仅适用于没有忽略类的模型。AimBuddy General 本来就会忽略你。</string>
+    <string name="s_processor">检测运行在</string>
     <string name="s_ignore_teammates">忽略队友</string>
     <string name="s_ignore_teammates_subtitle">忽略头顶有队友绿色数字标记的人，辅助不会瞄准队友。适用于任何模型。</string>
     <string name="s_aim_at">瞄准部位</string>

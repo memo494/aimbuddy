@@ -171,6 +171,7 @@
     <string name="s_zone">Область обнаружения</string>
     <string name="s_ignore_own">Не замечать своего персонажа</string>
     <string name="s_ignore_own_subtitle">Только для моделей без собственного класса игнорирования. AimBuddy General уже не замечает вас.</string>
+    <string name="s_processor">Где работает модель</string>
     <string name="s_ignore_teammates">Не замечать союзников</string>
     <string name="s_ignore_teammates_subtitle">Не целиться в тех, над чьей головой зелёный номер союзника. Работает с любой моделью.</string>
     <string name="s_aim_at">Целиться в</string>

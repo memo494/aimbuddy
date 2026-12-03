@@ -21,11 +21,11 @@
 //  * A flip needs a confirmed, margined win: the challenger below 80% of the
 //    incumbent, confirmed twice, with at least 60 s between switches. A single
 //    winning measurement flips only if the dwell has elapsed since the last switch.
-//  * The trigger fires on degradation (smoothed inference time 1.5x the startup
-//    baseline, or frame age over 100 ms) on two consecutive 5 s evaluations, or on
-//    the 60 s cooldown since the session started -- a backend that was never re-timed
-//    is re-timed once a minute even when it has not degraded, in case the other
-//    backend got faster.
+//  * The trigger fires only on degradation (smoothed inference time 1.5x the startup
+//    baseline, or frame age over 100 ms) on two consecutive 5 s evaluations. It used
+//    to fire once a minute on a schedule as well, in case the other backend got
+//    faster; that cost a 1.5 s blackout every minute even while detection was
+//    healthy, so a healthy backend is now left alone.
 //  * The caller suppresses a re-time while locked (a confirmed or coasting track --
 //    and the trigger bot only fires when locked, so the lock is also the proxy for
 //    firing: the pipeline cannot see the aim loop's firing state) and while the
@@ -50,9 +50,8 @@ public:
     static constexpr float kFrameAgeTriggerMs = 100.0f;
     /// Consecutive degraded evaluations before the trigger fires.
     static constexpr int kConfirmTicks = 2;
-    /// How long after a re-time (and after session start) before the trigger may
-    /// fire again, in nanoseconds (60 s). The trigger also fires once per 60 s
-    /// even without degradation, so a backend is re-timed on a schedule.
+    /// How long after a re-time before the trigger may fire again, in nanoseconds
+    /// (60 s), however degraded the backend stays.
     static constexpr int64_t kRetimeCooldownNs = 60'000'000'000LL;
     /// A challenger must beat the incumbent by this margin to flip: challenger
     /// below kFlipMargin times the incumbent (0.80, the margin the startup gates
@@ -80,7 +79,6 @@ public:
             // the very first call can never fire (it cannot be degraded against
             // itself).
             baselineMs_ = inferenceMs;
-            firstSeenNs_ = nowNs;
         }
         if (nowNs - lastEvalNs_ < kEvalIntervalNs) {
             return false;
@@ -99,8 +97,7 @@ public:
         if (!retimeDue) {
             return false;
         }
-        const bool cooldownDue = nowNs - firstSeenNs_ >= kRetimeCooldownNs;
-        return degradedTicks_ >= kConfirmTicks || cooldownDue;
+        return degradedTicks_ >= kConfirmTicks;
     }
 
     /// Records the outcome of a re-timing. Returns true when the backend should
@@ -142,7 +139,6 @@ public:
 
 private:
     float baselineMs_ = 0.0f;      ///< Smoothed inference time at startup.
-    int64_t firstSeenNs_ = 0;      ///< When the first sample arrived.
     int64_t lastEvalNs_ = 0;       ///< When the trigger was last evaluated.
     int degradedTicks_ = 0;        ///< Consecutive degraded evaluations.
     int confirmations_ = 0;        ///< Consecutive re-timing wins.
