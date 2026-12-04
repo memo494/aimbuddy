@@ -61,6 +61,10 @@ void visitFields(Settings_& s, Visitor&& visit) {
     visit("aimSwitching", s.aimSwitching);
     visit("recoilControl", s.recoilControl);
     visit("recoilControlScoped", s.recoilControlScoped);
+    visit("scopeButtonSet", s.scopeButtonSet);
+    visit("scopeButtonX", s.scopeButtonX);
+    visit("scopeButtonY", s.scopeButtonY);
+    visit("scopeMode", s.scopeMode);
     visit("triggerEnabled", s.triggerEnabled);
     visit("triggerMode", s.triggerMode);
     visit("triggerFireX", s.triggerFireX);
@@ -226,6 +230,9 @@ void Settings::clamp() {
     recoilControlScoped = clampTo(recoilControlScoped, 0.0f, 300.0f);
     triggerMode = std::clamp(triggerMode, 0, 2);
     triggerFireX = clampTo(triggerFireX, 0.05f, 0.95f);
+    scopeButtonX = clampTo(scopeButtonX, 0.05f, 0.95f);
+    scopeButtonY = clampTo(scopeButtonY, 0.05f, 0.95f);
+    scopeMode = std::clamp(scopeMode, 0, 1);
     triggerFireY = clampTo(triggerFireY, 0.05f, 0.95f);
     triggerHoldMs = clampTo(triggerHoldMs, 0.0f, 500.0f);
     triggerReleaseMs = clampTo(triggerReleaseMs, 0.0f, 500.0f);

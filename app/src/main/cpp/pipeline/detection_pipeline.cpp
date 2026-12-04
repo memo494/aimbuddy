@@ -503,7 +503,9 @@ void DetectionPipeline::measureCameraMotion(const RoiFrame& frame) {
     // scope's dark ring and reticle (see scope_detect.h). The camera answers the finger
     // differently scoped, so the motion keeps a learned gain per state and switches on this.
     // It runs even when this frame is too soon after the last look to measure a slide from.
-    if (frame.captureTimeNs - lastScopeCheckNs_ >= kScopeCheckIntervalNs) {
+    // When the player has placed the scope button, their presses say it instead (aim_loop.cpp): the
+    // picture misses red dots and holo sights.
+    if (!cameraMotion_->scopeFromButton() && frame.captureTimeNs - lastScopeCheckNs_ >= kScopeCheckIntervalNs) {
         lastScopeCheckNs_ = frame.captureTimeNs;
         cameraMotion_->setScoped(looksScoped(frame.rgba.data(), frame.roi.side));
     }

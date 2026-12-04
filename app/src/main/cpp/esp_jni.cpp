@@ -145,6 +145,10 @@ aimbuddy::AimLoopConfig makeAimLoopConfig() {
     config.aim.triggerTapIntervalMs = settings.triggerTapIntervalMs;
     config.aim.fireX = settings.triggerFireX * displayWidth;
     config.aim.fireY = settings.triggerFireY * displayHeight;
+    config.scopeButtonSet = settings.scopeButtonSet;
+    config.scopeX = settings.scopeButtonX * displayWidth;
+    config.scopeY = settings.scopeButtonY * displayHeight;
+    config.scopeMode = settings.scopeMode;
 
     config.cameraGuess.gainX = settings.sceneGain;
     config.cameraGuess.gainY = settings.sceneGain;

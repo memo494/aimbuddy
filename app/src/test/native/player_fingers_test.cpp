@@ -134,3 +134,38 @@ TEST(without_a_fire_button_place_nothing_counts_as_firing) {
     drive(&fingers, {{2, 2100.0f, 800.0f, 0.0f, 0.0f}}, 200, 100, 10);
     CHECK(!fingers.activity().fireHeld);
 }
+
+TEST(presses_on_the_scope_button_are_counted_and_held_is_reported) {
+    PlayerFingers fingers;
+    fingers.setFireZone(2100.0f, 800.0f, 90.0f);
+    fingers.setScopeZone(2000.0f, 550.0f, 70.0f);
+    CHECK(fingers.activity().scopePresses == 0);
+    // A quick tap on the scope button, shorter than a report.
+    drive(&fingers, {{1, 2005.0f, 545.0f, 0.0f, 0.0f}}, 0, 20, 10);
+    CHECK(fingers.activity().scopeHeld);
+    CHECK(!fingers.activity().fireHeld);
+    fingers.update(30 * kMs, nullptr, 0, kDisplayWidth);
+    CHECK(!fingers.activity().scopeHeld);
+    CHECK(fingers.activity().scopePresses == 1);
+    // A finger on the fire button is not a scope press.
+    drive(&fingers, {{2, 2100.0f, 800.0f, 0.0f, 0.0f}}, 100, 50, 10);
+    CHECK(fingers.activity().fireHeld);
+    CHECK(fingers.activity().scopePresses == 1);
+    fingers.update(200 * kMs, nullptr, 0, kDisplayWidth);
+    // A second press is counted once, however long it stays down.
+    drive(&fingers, {{3, 1995.0f, 555.0f, 0.0f, 0.0f}}, 300, 300, 10);
+    CHECK(fingers.activity().scopePresses == 2);
+}
+
+TEST(where_the_two_buttons_overlap_the_nearer_one_takes_the_finger) {
+    PlayerFingers fingers;
+    fingers.setFireZone(2100.0f, 800.0f, 120.0f);
+    fingers.setScopeZone(2100.0f, 650.0f, 120.0f);
+    drive(&fingers, {{1, 2100.0f, 700.0f, 0.0f, 0.0f}}, 0, 50, 10);   // nearer the scope button
+    CHECK(fingers.activity().scopeHeld);
+    CHECK(!fingers.activity().fireHeld);
+    fingers.update(100 * kMs, nullptr, 0, kDisplayWidth);
+    drive(&fingers, {{2, 2100.0f, 760.0f, 0.0f, 0.0f}}, 200, 50, 10);   // nearer the fire button
+    CHECK(fingers.activity().fireHeld);
+    CHECK(!fingers.activity().scopeHeld);
+}

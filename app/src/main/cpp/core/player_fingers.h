@@ -38,10 +38,15 @@ public:
         float leftPxS = 0.0f;
         float rightPxS = 0.0f;
         bool fireHeld = false;   ///< A finger that came down on the fire button is still down (dragged or not).
+        bool scopeHeld = false;  ///< A finger that came down on the scope button is still down.
+        uint16_t scopePresses = 0;   ///< Fingers that have come down on the scope button so far (wraps), so a tap shorter
+                                     ///< than a report is still counted.
     };
     /// Where the game's fire button is, in display pixels, and how far from its centre a finger still
     /// counts as on it. A radius of 0 or less forgets the button: fireHeld then stays false.
     void setFireZone(float x, float y, float radiusPx);
+    /// The same for the game's scope (ADS) button.
+    void setScopeZone(float x, float y, float radiusPx);
 
     /// Takes the fingers that are on the screen at `nowNs` (steady clock). `displayWidth` tells which half a finger is on.
     void update(int64_t nowNs, const Finger* fingers, int count, float displayWidth);
@@ -60,6 +65,7 @@ private:
         int64_t sinceNs = 0;
         float speedPxS = 0.0f;
         bool onFire = false;   ///< The finger came down on the fire button. Kept while it stays down, even dragged off it.
+        bool onScope = false;  ///< The finger came down on the scope button.
     };
 
     const Track* findTrack(int32_t id) const;
@@ -71,6 +77,10 @@ private:
     float fireX_ = 0.0f;
     float fireY_ = 0.0f;
     float fireRadiusPx_ = 0.0f;   ///< 0: the fire button's place is not known.
+    float scopeX_ = 0.0f;
+    float scopeY_ = 0.0f;
+    float scopeRadiusPx_ = 0.0f;  ///< 0: the scope button's place is not known.
+    uint16_t scopePresses_ = 0;
 };
 
 }  // namespace aimbuddy::touch

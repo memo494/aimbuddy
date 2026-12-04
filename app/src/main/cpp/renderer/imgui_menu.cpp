@@ -76,6 +76,7 @@ int g_windowHeight = 0;
 std::atomic<bool> g_menuVisible{false};
 std::atomic<bool> g_zoneEditing{false};   ///< The touch area editor is open. Like the menu, it makes the window take touches.
 std::atomic<bool> g_fireEditing{false};   ///< The fire button editor is open. Like the menu, it makes the window take touches.
+std::atomic<bool> g_editingScope{false};  ///< The button editor places the scope button, not the fire button.
 std::atomic<bool> g_picking{false};       ///< The player is being asked to tap a colour. The window takes the touches for that.
 std::atomic<uint64_t> g_frameCount{0};
 
@@ -961,6 +962,12 @@ bool handleZoneTouch(int action, float x, float y) {
 /// Where the fire button is, in overlay window pixels.
 ImVec2 firePoint(const Settings& settings, const ImVec2& origin) {
     const ImVec2 extent = displayExtent();
+    if (g_editingScope.load(std::memory_order_relaxed)) {
+        // A scope button not placed yet starts left of the fire button, where PUBG Mobile puts it.
+        const float x = settings.scopeButtonSet ? settings.scopeButtonX : 0.84f;
+        const float y = settings.scopeButtonSet ? settings.scopeButtonY : 0.55f;
+        return ImVec2(x * extent.x - origin.x, y * extent.y - origin.y);
+    }
     return ImVec2(settings.triggerFireX * extent.x - origin.x, settings.triggerFireY * extent.y - origin.y);
 }
 
@@ -971,8 +978,17 @@ void resetFirePoint(Settings& settings) {
     settings.triggerFireY = defaults.triggerFireY;
 }
 
-/// Closes the menu and opens the editor in its place.
-void openFireEditor() {
+/// Forgets the scope button: the scope is then told from the picture alone.
+void resetScopePoint(Settings& settings) {
+    const Settings defaults;
+    settings.scopeButtonSet = false;
+    settings.scopeButtonX = defaults.scopeButtonX;
+    settings.scopeButtonY = defaults.scopeButtonY;
+}
+
+/// Closes the menu and opens the editor in its place, for the fire button or (scope) the scope button.
+void openFireEditor(bool scope = false) {
+    g_editingScope.store(scope, std::memory_order_relaxed);
     g_menuVisible.store(false, std::memory_order_relaxed);
     g_fireEditing.store(true, std::memory_order_relaxed);
     g_grab = Grab::kNone;
@@ -986,7 +1002,8 @@ void drawFireEditor(const Settings& settings, const ImVec2& origin) {
     list->AddRectFilled(ImVec2(0.0f, 0.0f), windowSize, IM_COL32(0, 0, 0, 110));   // dim the game so the marker stands out
 
     const ImVec2 point = firePoint(settings, origin);
-    const ImU32 accent = IM_COL32(255, 120, 120, 255);
+    const bool scope = g_editingScope.load(std::memory_order_relaxed);
+    const ImU32 accent = scope ? IM_COL32(120, 220, 255, 255) : IM_COL32(255, 120, 120, 255);
     list->AddCircle(point, dp(22.0f), accent, 48, dp(1.6f));
     const float arm = dp(12.0f);
     list->AddLine(ImVec2(point.x - arm, point.y), ImVec2(point.x + arm, point.y), accent, dp(1.0f));
@@ -998,7 +1015,7 @@ void drawFireEditor(const Settings& settings, const ImVec2& origin) {
                                    ImGuiWindowFlags_NoTitleBar;
     if (ImGui::Begin("##FireEditor", nullptr, flags)) {
         ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + std::min(dp(280.0f), windowSize.x - dp(40.0f)));
-        ImGui::TextUnformatted(T(Key::FireEditorHint));
+        ImGui::TextUnformatted(T(scope ? Key::ScopeEditorHint : Key::FireEditorHint));
         ImGui::PopTextWrapPos();
         if (ImGui::Button(T(Key::Done), ImVec2(dp(84.0f), 0.0f))) {
             g_fireEditing.store(false, std::memory_order_relaxed);
@@ -1007,9 +1024,13 @@ void drawFireEditor(const Settings& settings, const ImVec2& origin) {
             resetTouch();
         }
         ImGui::SameLine();
-        if (ImGui::Button(T(Key::ResetFirePoint))) {
+        if (ImGui::Button(T(scope ? Key::ForgetScopeButton : Key::ResetFirePoint))) {
             Settings edited = settings;
-            resetFirePoint(edited);
+            if (scope) {
+                resetScopePoint(edited);
+            } else {
+                resetFirePoint(edited);
+            }
             aimbuddy::settingsStore().applyEdit(settings, edited);
         }
         const ImVec2 position = ImGui::GetWindowPos();
@@ -1027,9 +1048,16 @@ void moveFirePointTo(const ImVec2& finger, const ImVec2& origin) {
     const ImVec2 extent = displayExtent();
     const float fireX = (finger.x + g_grabOffset.x + origin.x) / extent.x;
     const float fireY = (finger.y + g_grabOffset.y + origin.y) / extent.y;
-    aimbuddy::settingsStore().update([fireX, fireY](Settings& settings) {   // the store keeps the button inside its allowed range
-        settings.triggerFireX = fireX;
-        settings.triggerFireY = fireY;
+    const bool scope = g_editingScope.load(std::memory_order_relaxed);
+    aimbuddy::settingsStore().update([fireX, fireY, scope](Settings& settings) {   // the store keeps the button inside its allowed range
+        if (scope) {
+            settings.scopeButtonSet = true;
+            settings.scopeButtonX = fireX;
+            settings.scopeButtonY = fireY;
+        } else {
+            settings.triggerFireX = fireX;
+            settings.triggerFireY = fireY;
+        }
     });
 }
 
@@ -1300,6 +1328,20 @@ bool drawAimTab(Settings& s) {
         openFireEditor();
     }
     ImGui::EndDisabled();
+
+    // The scope from its button: the player places it once, and every press on it is seen.
+    ImGui::SeparatorText(T(Key::ScopeTitle));
+    menu::Footnote(T(Key::ScopeHint));
+    ImGui::BeginDisabled(overlayHidden(s));
+    if (menu::PillButton(T(Key::MoveScopeButton), ImVec2(menu::ContentWidth(), kPageButtonEm * ImGui::GetFontSize()),
+                         menu::PillStyle::kTinted)) {
+        openFireEditor(true);
+    }
+    ImGui::EndDisabled();
+    if (s.scopeButtonSet) {
+        const char* scopeModes[] = {T(Key::ScopeModeTap), T(Key::ScopeModeHold)};
+        changed |= menu::Choice(T(Key::ScopeMode), &s.scopeMode, scopeModes, 2);
+    }
 
     ImGui::SeparatorText(T(Key::CalibrationTitle));
     ImGui::TextWrapped("%s", T(Key::CalibrationHint));

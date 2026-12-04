@@ -42,6 +42,10 @@ enum class Request : uint8_t {
     // (recoil control pulls only then). An older helper ignores it: the app then never sees the
     // player firing, and recoil control stays still.
     kFireZone = 13,  ///< a, b: the button's centre (float bits) in display pixels, c: radius in display pixels (0 forgets it).
+    // Where the game's scope (ADS) button is, so the app knows from the player's own presses when
+    // they are looking through a scope, any sight included. An older helper ignores it: the app
+    // then falls back to reading the scope from the picture.
+    kScopeZone = 14, ///< Same fields as kFireZone.
 };
 
 /// What the helper tells the app.
@@ -134,10 +138,17 @@ inline ReportPacket makeStatus(State state, Reason reason = Reason::kNone) {
     return packet;
 }
 
-inline ReportPacket makePlayer(int fingersDown, int leftPxS, int rightPxS, bool fireHeld = false) {
+/// kPlayer's state bits. An older helper sends only 0 or 1, which reads the same.
+constexpr uint8_t kPlayerFireHeld = 1;
+constexpr uint8_t kPlayerScopeHeld = 2;
+
+/// reason carries how many fingers have come down on the scope button so far (wraps at 65536).
+inline ReportPacket makePlayer(int fingersDown, int leftPxS, int rightPxS, bool fireHeld = false, bool scopeHeld = false,
+                               uint16_t scopePresses = 0) {
     ReportPacket packet;
     packet.type = static_cast<uint8_t>(Report::kPlayer);
-    packet.state = fireHeld ? 1 : 0;
+    packet.state = static_cast<uint8_t>((fireHeld ? kPlayerFireHeld : 0) | (scopeHeld ? kPlayerScopeHeld : 0));
+    packet.reason = scopePresses;
     packet.a = fingersDown;
     packet.b = leftPxS;
     packet.c = rightPxS;

@@ -19,6 +19,13 @@ void PlayerFingers::reset() {
     activity_ = Activity();
 }
 
+void PlayerFingers::setScopeZone(float x, float y, float radiusPx) {
+    const bool valid = std::isfinite(x) && std::isfinite(y) && std::isfinite(radiusPx) && radiusPx > 0.0f;
+    scopeX_ = valid ? x : 0.0f;
+    scopeY_ = valid ? y : 0.0f;
+    scopeRadiusPx_ = valid ? radiusPx : 0.0f;
+}
+
 void PlayerFingers::setFireZone(float x, float y, float radiusPx) {
     const bool valid = std::isfinite(x) && std::isfinite(y) && std::isfinite(radiusPx) && radiusPx > 0.0f;
     fireX_ = valid ? x : 0.0f;
@@ -62,8 +69,20 @@ void PlayerFingers::update(int64_t nowNs, const Finger* fingers, int count, floa
             next[nextCount++] = advance(*before, finger, nowNs);
         } else {
             // A finger that has just come down: on the fire button if it landed within its radius.
-            const bool onFire = fireRadiusPx_ > 0.0f && std::hypot(finger.x - fireX_, finger.y - fireY_) <= fireRadiusPx_;
-            next[nextCount++] = Track{finger.id, finger.x, finger.y, nowNs, 0.0f, onFire};
+            bool onFire = fireRadiusPx_ > 0.0f && std::hypot(finger.x - fireX_, finger.y - fireY_) <= fireRadiusPx_;
+            // The scope button is checked only for a finger not taken by the fire button, the nearer of the two
+            // winning when the zones overlap.
+            bool onScope = scopeRadiusPx_ > 0.0f && std::hypot(finger.x - scopeX_, finger.y - scopeY_) <= scopeRadiusPx_;
+            if (onFire && onScope) {
+                const bool scopeNearer = std::hypot(finger.x - scopeX_, finger.y - scopeY_) <
+                                         std::hypot(finger.x - fireX_, finger.y - fireY_);
+                onScope = scopeNearer;
+                onFire = !scopeNearer;
+            }
+            if (onScope) {
+                ++scopePresses_;
+            }
+            next[nextCount++] = Track{finger.id, finger.x, finger.y, nowNs, 0.0f, onFire, onScope};
         }
     }
     tracks_ = next;
@@ -71,9 +90,11 @@ void PlayerFingers::update(int64_t nowNs, const Finger* fingers, int count, floa
 
     activity_ = Activity();
     activity_.fingersDown = trackCount_;
+    activity_.scopePresses = scopePresses_;
     for (int t = 0; t < trackCount_; ++t) {
         // A fire finger dragged across the screen turns the camera in PUBG, so it still counts for speed.
         activity_.fireHeld = activity_.fireHeld || tracks_[t].onFire;
+        activity_.scopeHeld = activity_.scopeHeld || tracks_[t].onScope;
         float& quickest = tracks_[t].x < displayWidth * 0.5f ? activity_.leftPxS : activity_.rightPxS;
         quickest = std::max(quickest, tracks_[t].speedPxS);
     }

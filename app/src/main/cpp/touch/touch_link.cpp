@@ -231,6 +231,11 @@ void TouchLink::setFireZone(float x, float y, float radiusPx) {
     sendLocked(makeRequest(Request::kFireZone, floatBits(x), floatBits(y), static_cast<int32_t>(radiusPx)));
 }
 
+void TouchLink::setScopeZone(float x, float y, float radiusPx) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    sendLocked(makeRequest(Request::kScopeZone, floatBits(x), floatBits(y), static_cast<int32_t>(radiusPx)));
+}
+
 void TouchLink::ping() {
     std::lock_guard<std::mutex> lock(mutex_);
     sendLocked(makeRequest(Request::kPing));
@@ -269,7 +274,9 @@ void TouchLink::handleReport(const ReportPacket& report) {
         player_.activity.fingersDown = std::max(report.a, 0);
         player_.activity.leftPxS = static_cast<float>(std::max(report.b, 0));
         player_.activity.rightPxS = static_cast<float>(std::max(report.c, 0));
-        player_.activity.fireHeld = report.state == 1;
+        player_.activity.fireHeld = (report.state & kPlayerFireHeld) != 0;
+        player_.activity.scopeHeld = (report.state & kPlayerScopeHeld) != 0;
+        player_.activity.scopePresses = report.reason;
         player_.atNs = steadyNowNs();
     }
 }

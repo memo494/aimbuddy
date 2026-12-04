@@ -60,6 +60,13 @@ struct Settings {
     int aimSwitching = 1;                 ///< How readily the lock moves to another target: 0 sticky, 1 balanced, 2 quick.
     float recoilControl = 0.0f;           ///< Downward finger drag (px/s) while firing on a target, to counter the view's climb. 0 off.
     float recoilControlScoped = 0.0f;     ///< The same while looking through a scope, where the climb is larger on screen. 0 off.
+    // --- Scope button ---
+    // Where the game's scope (ADS) button is. Once placed, a press on it says the player is scoped,
+    // for every sight; until then the scope is told from the picture, which misses red dots and holos.
+    bool scopeButtonSet = false;          ///< The player placed the scope button.
+    float scopeButtonX = 0.84f;           ///< Where it is, as a fraction of the display width...
+    float scopeButtonY = 0.55f;           ///< ...and height.
+    int scopeMode = 0;                    ///< 0: a tap opens the scope and the next closes it (PUBG's "Tap"). 1: scoped while held ("Hold").
 
     // --- Trigger bot (auto-fire) ---
     // A second extra finger that presses the game's fire button once the aim has stayed on a locked

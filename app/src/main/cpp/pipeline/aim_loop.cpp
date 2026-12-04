@@ -53,6 +53,10 @@ constexpr float kFireZoneShareOfHeight = 0.09f;
 /// while a finger is down, so an older report means it went quiet.
 constexpr int64_t kFireReportMaxAgeNs = 250'000'000;
 
+/// The same for the scope button, which is smaller than the fire button and sits among others (jump,
+/// crouch), so a finger must land nearer its middle.
+constexpr float kScopeZoneShareOfHeight = 0.065f;
+
 #ifdef AIMBUDDY_DEBUG_HOOKS
 /// Rows reserved for a trace: two minutes of steps.
 constexpr size_t kTraceReserve = 15000;
@@ -189,14 +193,22 @@ void AimLoop::syncDisplayWithHelper() {
     const float fireX = config_.aim.fireX;
     const float fireY = config_.aim.fireY;
     const bool fireMoved = fireX != configuredFireX_ || fireY != configuredFireY_;
-    if (session == configuredSession_ && display.version == configuredDisplayVersion_ && !fireMoved) {
+    const float scopeX = config_.scopeButtonSet ? config_.scopeX : -1.0f;
+    const float scopeY = config_.scopeButtonSet ? config_.scopeY : -1.0f;
+    const bool scopeMoved = scopeX != configuredScopeX_ || scopeY != configuredScopeY_;
+    if (session == configuredSession_ && display.version == configuredDisplayVersion_ && !fireMoved && !scopeMoved) {
         return;
     }
     if (session == configuredSession_ && display.version == configuredDisplayVersion_) {
-        // Only the fire button moved (the player placed it in the editor): tell the helper that alone.
-        link_->setFireZone(fireX, fireY, kFireZoneShareOfHeight * static_cast<float>(display.height));
-        configuredFireX_ = fireX;
-        configuredFireY_ = fireY;
+        // Only a button moved (the player placed it in the editor): tell the helper that alone.
+        if (fireMoved) {
+            link_->setFireZone(fireX, fireY, kFireZoneShareOfHeight * static_cast<float>(display.height));
+            configuredFireX_ = fireX;
+            configuredFireY_ = fireY;
+        }
+        if (scopeMoved) {
+            sendScopeZone(display);
+        }
         return;
     }
     link_->configure(display.width, display.height, display.rotation);
@@ -205,12 +217,54 @@ void AimLoop::syncDisplayWithHelper() {
     link_->setFireZone(fireX, fireY, kFireZoneShareOfHeight * static_cast<float>(display.height));
     configuredFireX_ = fireX;
     configuredFireY_ = fireY;
+    sendScopeZone(display);
+    // A new helper counts the scope presses from zero again.
+    scopeButton_.forgetCount();
     controller_.setCrosshair(static_cast<float>(display.width) * 0.5f, static_cast<float>(display.height) * 0.5f);
     if (display.version != configuredDisplayVersion_) {
         controller_.forgetScene();   // the screen turned: the places of the boxes given up on are not the same places now
     }
     configuredSession_ = session;
     configuredDisplayVersion_ = display.version;
+}
+
+void AimLoop::sendScopeZone(const Display& display) {
+    const float radius = config_.scopeButtonSet ? kScopeZoneShareOfHeight * static_cast<float>(display.height) : 0.0f;
+    link_->setScopeZone(config_.scopeX, config_.scopeY, radius);
+    configuredScopeX_ = config_.scopeButtonSet ? config_.scopeX : -1.0f;
+    configuredScopeY_ = config_.scopeButtonSet ? config_.scopeY : -1.0f;
+    // A moved or forgotten button starts unscoped: the player's next press decides.
+    scopeButton_.reset();
+}
+
+/// Whether the player is looking through a scope, from their presses on the scope button. Without a
+/// placed button the detection pipeline reads it from the picture instead.
+void AimLoop::readScope(const touch::TouchLink::PlayerReport& report, int64_t nowNs) {
+    if (!config_.scopeButtonSet) {
+        if (scopeFromButton_) {
+            scopeFromButton_ = false;
+            motion_->setScopeFromButton(false);
+            LOGI("Scope: read from the picture again (no scope button)");
+        }
+        return;
+    }
+    if (!scopeFromButton_) {
+        scopeFromButton_ = true;
+        motion_->setScopeFromButton(true);
+        motion_->setScoped(false);
+        loggedScoped_ = false;
+        LOGI("Scope: told by the scope button (%s mode)", config_.scopeMode == ScopeButton::kHold ? "hold" : "tap");
+    }
+    if (report.atNs <= 0) {
+        return;   // the helper has not said anything yet
+    }
+    const bool fresh = nowNs - report.atNs < kFireReportMaxAgeNs;
+    const bool scoped = scopeButton_.update(config_.scopeMode, report.activity.scopeHeld, report.activity.scopePresses, fresh);
+    if (scoped != loggedScoped_) {
+        motion_->setScoped(scoped);
+        loggedScoped_ = scoped;
+        LOGI("Scope: %s", scoped ? "on" : "off");
+    }
 }
 
 void AimLoop::keepHeartbeat(int64_t nowNs, int64_t maxSilenceNs) {
@@ -229,6 +283,7 @@ PlayerInput AimLoop::readPlayer(int64_t nowNs) {
     // A report the helper has not renewed for a moment is not believed: a held fire button would
     // otherwise keep recoil control pulling after the helper went quiet.
     player.firing = report.activity.fireHeld && report.atNs > 0 && nowNs - report.atNs < kFireReportMaxAgeNs;
+    readScope(report, nowNs);
     // The log says when the player starts and stops steering (with some slack, so it does not flicker).
     if (player.steering > kLoggedSteering && !loggedSteering_) {
         LOGI("The player is steering the camera");
