@@ -47,6 +47,7 @@ namespace std {
 
 extern "C" bool IsZoneEditorOpen();   // renderer/imgui_menu.cpp
 extern "C" bool IsFireEditorOpen();   // renderer/imgui_menu.cpp
+extern "C" bool IsExclusionEditorOpen();   // renderer/imgui_menu.cpp
 
 namespace {
 
@@ -119,8 +120,8 @@ aimbuddy::AimLoopConfig makeAimLoopConfig() {
     const float displayHeight = geometry.isValid() ? static_cast<float>(geometry.screenHeight) : 0.0f;
 
     aimbuddy::AimLoopConfig config;
-    // While the player moves the touch area or the fire button on screen, the assist stays out of the way.
-    config.enabled = settings.assistEnabled && !IsZoneEditorOpen() && !IsFireEditorOpen();
+    // While the player moves the touch area or the fire button on screen, or draws the exclusion zone, the assist stays out of the way.
+    config.enabled = settings.assistEnabled && !IsZoneEditorOpen() && !IsFireEditorOpen() && !IsExclusionEditorOpen();
     config.aim.zone = static_cast<aimbuddy::AimZone>(settings.aimZone);
     config.aim.strength = settings.aimStrength;
     config.aim.fovRadiusPx = settings.aimFovRadius;
@@ -637,6 +638,7 @@ Java_com_aimbuddy_NativeBridge_onFrame(JNIEnv* env, jclass /* clazz */, jobject 
     g_pipeline.setConfidenceThreshold(settings.confidence);
     g_pipeline.setIgnoreOwnCharacter(settings.ignoreOwnCharacter);
     g_pipeline.setIgnoreTeammates(settings.ignoreTeammates);
+    g_pipeline.setExclusionZone(settings.exclusionZoneEnabled, settings.exclusionZones);
     g_pipeline.setColourTarget(makeColourTarget(settings));
     // The region is copied before this call returns, so the buffer can be recycled right away.
     g_pipeline.capture().setZoneRadius(settings.detectionZoneRadius);

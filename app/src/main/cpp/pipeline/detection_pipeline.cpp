@@ -903,6 +903,23 @@ void DetectionPipeline::run() {
                 batch.count = kept;
             }
         }
+        // A place the player marked on the screen: detections whose box centre sits in it never
+        // reach the tracker. The boxes are already in screen pixels, so the rule behaves the
+        // same whether the detector looked at the whole screen or a scoped region of it.
+        // Skipped when the screen size is not known yet, as above.
+        if (exclusionZoneEnabled_.load(std::memory_order_relaxed)) {
+            const CaptureGeometry geometry = capture_.geometry();
+            std::lock_guard<std::mutex> lock(exclusionMutex_);
+            if (geometry.isValid() && exclusionZoneCount_ > 0) {
+                int dropped = 0;
+                batch.count = filterExclusionZones(batch.detections, batch.count, exclusionZones_, exclusionZoneCount_,
+                                                   static_cast<float>(geometry.screenWidth),
+                                                   static_cast<float>(geometry.screenHeight), &dropped);
+                if (dropped > 0) {
+                    exclusionDropped_.fetch_add(static_cast<uint64_t>(dropped), std::memory_order_relaxed);
+                }
+            }
+        }
         tracker_.update(batch.detections, batch.count, batch.captureNs, &batch.scanned, arrivedNs);
         if (observer_) {
             observer_(batch);
@@ -941,6 +958,44 @@ void DetectionPipeline::keepSessionLine(const char* line) {
     sessionLog_.push_back(line);
 }
 
+void DetectionPipeline::setExclusionZone(bool enabled, const std::string& zonesText) {
+    exclusionZoneEnabled_.store(enabled, std::memory_order_relaxed);
+    std::lock_guard<std::mutex> lock(exclusionMutex_);
+    if (zonesText == exclusionZonesText_) {
+        return;
+    }
+    exclusionZonesText_ = zonesText;
+    ExclusionZone zones[kMaxExclusionZones];
+    const int parsed = parseExclusionZones(zonesText.c_str(), zones, kMaxExclusionZones);
+    exclusionZoneCount_ = parsed;
+    for (int i = 0; i < parsed; ++i) {
+        exclusionZones_[i] = zones[i];
+    }
+    if (zonesText.empty() || parsed == 0) {
+        // Empty, or nothing usable in it: the zone is off either way.
+        keepSessionLine("Exclusion zone: none");
+        return;
+    }
+    // How many entries the text held, so a damaged one can be reported: entries are ';'-separated,
+    // and a trailing ';' leaves no entry after it. A zone the guard dropped counts here too.
+    int entries = 0;
+    for (size_t i = 0; i < zonesText.size(); ++i) {
+        if (zonesText[i] == ';') {
+            ++entries;
+        }
+    }
+    if (zonesText.back() != ';') {
+        ++entries;
+    }
+    if (parsed < entries) {
+        keepSessionLine("Exclusion zone: some entries were not usable and were left out");
+    }
+    char line[192];
+    std::snprintf(line, sizeof(line), "Exclusion zone: %s, %d zone%s", enabled ? "on" : "off", parsed,
+                  parsed == 1 ? "" : "s");
+    keepSessionLine(line);
+}
+
 std::string DetectionPipeline::sessionLog() const {
     const Stats snapshot = stats();
     std::string text = "AimBuddy session log\n";
@@ -956,6 +1011,15 @@ std::string DetectionPipeline::sessionLog() const {
                   static_cast<unsigned long long>(snapshot.lockLost),
                   static_cast<unsigned long long>(snapshot.lockReacquired), limit);
     text += header;
+    {
+        std::lock_guard<std::mutex> lock(exclusionMutex_);
+        char zone[192];
+        std::snprintf(zone, sizeof(zone), "exclusion zone: %s, %d zone%s, %llu boxes dropped\n",
+                      exclusionZoneEnabled_.load(std::memory_order_relaxed) ? "on" : "off", exclusionZoneCount_,
+                      exclusionZoneCount_ == 1 ? "" : "s",
+                      static_cast<unsigned long long>(exclusionDropped_.load(std::memory_order_relaxed)));
+        text += zone;
+    }
     std::lock_guard<std::mutex> lock(sessionLogMutex_);
     for (const std::string& line : sessionLog_) {
         text += line;

@@ -173,6 +173,8 @@
     <string name="s_ignore_own_subtitle">仅适用于没有忽略类的模型。AimBuddy General 本来就会忽略你。</string>
     <string name="s_ignore_teammates">忽略队友</string>
     <string name="s_ignore_teammates_subtitle">忽略头顶有队友绿色数字标记的人，辅助不会瞄准队友。适用于任何模型。</string>
+    <string name="s_exclusion_zone">忽略标记区域</string>
+    <string name="s_exclusion_zone_subtitle">忽略框中心落在游戏内菜单中绘制区域内的检测。把它画在屏幕下方、你自己角色站的地方。</string>
     <string name="s_aim_at">瞄准部位</string>
     <string name="s_head">头部</string>
     <string name="s_chest">胸部</string>
