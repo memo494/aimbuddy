@@ -58,7 +58,8 @@ struct Settings {
     int aimPriority = 0;                  ///< Which target to prefer: 0 closest to the crosshair, 1 biggest, 2 most certain.
     int aimAfterLanding = 0;              ///< Once on a target: 0 keep following it, 1 one correction and then leave it to the player.
     int aimSwitching = 1;                 ///< How readily the lock moves to another target: 0 sticky, 1 balanced, 2 quick.
-    float recoilControl = 0.0f;           ///< Downward finger drag (px/s) while engaged, to counter the view's climb during fire. 0 off.
+    float recoilControl = 0.0f;           ///< Downward finger drag (px/s) while firing on a target, to counter the view's climb. 0 off.
+    float recoilControlScoped = 0.0f;     ///< The same while looking through a scope, where the climb is larger on screen. 0 off.
 
     // --- Trigger bot (auto-fire) ---
     // A second extra finger that presses the game's fire button once the aim has stayed on a locked

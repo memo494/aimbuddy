@@ -108,3 +108,29 @@ TEST(resetting_forgets_every_finger) {
     CHECK(fingers.activity().fingersDown == 0);
     CHECK_NEAR(fingers.activity().rightPxS, 0.0, 1e-6);
 }
+
+TEST(a_finger_that_lands_on_the_fire_button_counts_as_firing_until_it_lifts) {
+    PlayerFingers fingers;
+    fingers.setFireZone(2100.0f, 800.0f, 90.0f);
+    // A look thumb elsewhere on the right half: not firing.
+    drive(&fingers, {{1, 1700.0f, 400.0f, 300.0f, 0.0f}}, 0, 100, 10);
+    CHECK(!fingers.activity().fireHeld);
+    // A thumb landing near the fire button: firing, even when it then drags off it (PUBG lets the
+    // fire button turn the camera), and its drag still counts as steering speed.
+    drive(&fingers, {{2, 2130.0f, 820.0f, -600.0f, 0.0f}}, 110, 300, 10);
+    CHECK(fingers.activity().fireHeld);
+    CHECK(fingers.activity().rightPxS > 300.0f);
+    // Lifted: not firing any more.
+    fingers.update(500 * kMs, nullptr, 0, kDisplayWidth);
+    CHECK(!fingers.activity().fireHeld);
+}
+
+TEST(without_a_fire_button_place_nothing_counts_as_firing) {
+    PlayerFingers fingers;
+    drive(&fingers, {{1, 2100.0f, 800.0f, 0.0f, 0.0f}}, 0, 100, 10);
+    CHECK(!fingers.activity().fireHeld);
+    fingers.setFireZone(2100.0f, 800.0f, 90.0f);
+    fingers.setFireZone(2100.0f, 800.0f, 0.0f);   // forgotten again
+    drive(&fingers, {{2, 2100.0f, 800.0f, 0.0f, 0.0f}}, 200, 100, 10);
+    CHECK(!fingers.activity().fireHeld);
+}

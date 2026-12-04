@@ -149,6 +149,9 @@ float stableAxisStep(float requested, float previous, float maxStepPx, float tim
 /// While the camera cannot be watched, the finger moves, closes the gap and leads a moving target by
 /// this much less at the most (each by its own share of the blindness, 0 to 1).
 constexpr float kBlindTravelLoss = 0.75f;
+
+/// While shooting, how many times the usual vertical cap a step against the view's climb may be.
+constexpr float kShootingDownCapFactor = 3.0f;
 constexpr float kBlindClosingLoss = 0.5f;
 
 /// Finger travel that may be on its way at once, for a camera response trusted to `confidence` (0 to 1)
@@ -891,13 +894,18 @@ AimController::FingerStep AimController::planFingerStep(int64_t nowNs, const Cam
         step.y += pursuit.errorY * shrink / gainY * closing * yDirection;
     }
 
-    // Recoil control: a steady downward drag on the finger while actively engaged on a target, to
-    // counter the view's upward climb during sustained fire. The game's muzzle flash blinds the
-    // scene while shooting, so the climb cannot be measured then and the feedback above cannot
-    // answer it; this open-loop pull does, at a rate the player tunes per weapon. Off (0) by
-    // default, so it changes nothing until the player sets it.
-    if (settings_.recoilControlPxS > 0.0f) {
-        step.y += settings_.recoilControlPxS * dt * yDirection;
+    // Recoil control: a steady downward drag on the finger while firing on a target, to counter the
+    // view's upward climb. The game's muzzle flash blinds the scene while shooting, so the climb cannot
+    // be measured then and the feedback above cannot answer it; this open-loop pull does, at a rate
+    // the player tunes per weapon. It pulls only while shooting: the player holding the fire button
+    // (the helper says so once the button's place is set) or the trigger bot's finger being down.
+    // Pulling whenever a target was held, as it used to, dragged the aim below a target the player
+    // was only watching. Through a scope the climb is several times larger on screen, so a scope has
+    // its own rate. Both are off (0) by default, so nothing changes until the player sets them.
+    const bool shooting = player.firing || triggerDown_;
+    const float recoilPxS = motion_->isScoped() ? settings_.recoilControlScopedPxS : settings_.recoilControlPxS;
+    if (shooting && recoilPxS > 0.0f) {
+        step.y += recoilPxS * dt * yDirection;
     }
 
     // A speed limit keeps a big error from becoming a sudden flick.
@@ -929,7 +937,13 @@ AimController::FingerStep AimController::planFingerStep(int64_t nowNs, const Cam
     // Independently damp acceleration on X and Y, then apply absolute per-update caps. Vertical
     // filtering is deliberately stronger, and no invalid detector/gain result can reach dispatch.
     step.x = stableAxisStep(step.x, previousStepX_, settings_.maxFingerStepXPx, settings_.smoothingTimeXS, dt);
-    step.y = stableAxisStep(step.y, previousStepY_, settings_.maxFingerStepYPx, settings_.smoothingTimeYS, dt);
+    // While shooting, a downward step (against the climb) may be several times the usual vertical cap:
+    // the cap is there to contain a jumpy box, and at its usual size it cannot keep up with a rifle's
+    // climb through a scope, so the aim rose off the target. Upward steps keep the usual cap.
+    const bool againstClimb = step.y * yDirection > 0.0f;
+    const float capY = shooting && againstClimb ? settings_.maxFingerStepYPx * kShootingDownCapFactor
+                                                 : settings_.maxFingerStepYPx;
+    step.y = stableAxisStep(step.y, previousStepY_, capY, settings_.smoothingTimeYS, dt);
     previousStepX_ = pursuit.onTarget() ? 0.0f : step.x;
     previousStepY_ = pursuit.onTarget() ? 0.0f : step.y;
     return step;

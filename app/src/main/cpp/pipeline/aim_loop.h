@@ -143,6 +143,8 @@ private:
     int64_t lastEngageNs_ = 0;
     uint32_t configuredSession_ = 0;
     uint32_t configuredDisplayVersion_ = 0;
+    float configuredFireX_ = -1.0f;   ///< The fire button the helper was last told about, display pixels.
+    float configuredFireY_ = -1.0f;
     bool wasActive_ = false;    ///< The assist was working on the previous step, so there is something to undo.
     bool wasMerging_ = false;
     int64_t mergingSinceNs_ = 0;           ///< When the helper took the touchscreen over.

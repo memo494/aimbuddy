@@ -52,6 +52,9 @@ public:
     void aimUp();
     void fireDown(float x, float y);
     void fireUp();
+    /// Where the game's fire button is (display pixels) and how near a finger must land to count as on it,
+    /// so the helper can report the player holding it. A radius of 0 forgets it.
+    void setFireZone(float x, float y, float radiusPx);
     void ping();
 
     /// Reads what the helper has said, without waiting.

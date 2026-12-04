@@ -12,7 +12,9 @@ namespace aimbuddy::touch {
  *
  * The touch helper sees every real touch. From where the fingers are now and then it can tell
  * whether the player is steering the camera, which the assist needs to know so it does not fight
- * the player's own turn. Only speeds leave the helper, never positions.
+ * the player's own turn. It can also tell whether the player is holding the game's fire button, once
+ * the app has said where that button is (setFireZone), so recoil control pulls only while the player
+ * fires. Only speeds and that yes/no leave the helper, never positions.
  *
  * A finger that stays still sends no events, so its speed falls only when update() is called:
  * call it every few tens of milliseconds while any finger is down. Pure: it has no clock, no
@@ -35,7 +37,11 @@ public:
         int fingersDown = 0;
         float leftPxS = 0.0f;
         float rightPxS = 0.0f;
+        bool fireHeld = false;   ///< A finger that came down on the fire button is still down (dragged or not).
     };
+    /// Where the game's fire button is, in display pixels, and how far from its centre a finger still
+    /// counts as on it. A radius of 0 or less forgets the button: fireHeld then stays false.
+    void setFireZone(float x, float y, float radiusPx);
 
     /// Takes the fingers that are on the screen at `nowNs` (steady clock). `displayWidth` tells which half a finger is on.
     void update(int64_t nowNs, const Finger* fingers, int count, float displayWidth);
@@ -53,6 +59,7 @@ private:
         float y = 0.0f;
         int64_t sinceNs = 0;
         float speedPxS = 0.0f;
+        bool onFire = false;   ///< The finger came down on the fire button. Kept while it stays down, even dragged off it.
     };
 
     const Track* findTrack(int32_t id) const;
@@ -61,6 +68,9 @@ private:
     std::array<Track, kMaxFingers> tracks_{};
     int trackCount_ = 0;
     Activity activity_;
+    float fireX_ = 0.0f;
+    float fireY_ = 0.0f;
+    float fireRadiusPx_ = 0.0f;   ///< 0: the fire button's place is not known.
 };
 
 }  // namespace aimbuddy::touch

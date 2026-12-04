@@ -38,6 +38,10 @@ enum class Request : uint8_t {
     // still works, only the fire does not.
     kFireDown = 11,  ///< a, b: position (float bits) in display pixels.
     kFireUp = 12,    ///< Lift the fire finger.
+    // Where the game's fire button is, so the helper can say whether the player is holding it
+    // (recoil control pulls only then). An older helper ignores it: the app then never sees the
+    // player firing, and recoil control stays still.
+    kFireZone = 13,  ///< a, b: the button's centre (float bits) in display pixels, c: radius in display pixels (0 forgets it).
 };
 
 /// What the helper tells the app.
@@ -45,7 +49,8 @@ enum class Report : uint8_t {
     kReady = 1,   ///< The touchscreen was found. a: slot count, b: raw x maximum, c: raw y maximum.
     kStatus = 2,  ///< state and reason describe where things stand.
     kPlayer = 3,  ///< What the player's own fingers are doing, while the helper holds the screen. a: how many are down,
-                  ///< b and c: the speed of the quickest on the left and on the right half of the display, in pixels a second.
+                  ///< b and c: the speed of the quickest on the left and on the right half of the display, in pixels a second,
+                  ///< state: 1 while a finger that came down on the fire button is still down, else 0.
 };
 
 /// Where the helper stands.
@@ -129,9 +134,10 @@ inline ReportPacket makeStatus(State state, Reason reason = Reason::kNone) {
     return packet;
 }
 
-inline ReportPacket makePlayer(int fingersDown, int leftPxS, int rightPxS) {
+inline ReportPacket makePlayer(int fingersDown, int leftPxS, int rightPxS, bool fireHeld = false) {
     ReportPacket packet;
     packet.type = static_cast<uint8_t>(Report::kPlayer);
+    packet.state = fireHeld ? 1 : 0;
     packet.a = fingersDown;
     packet.b = leftPxS;
     packet.c = rightPxS;

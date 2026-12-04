@@ -44,6 +44,15 @@ constexpr int kThreadNice = -8;
 /// How much steering (0 to 1) the log calls the player steering; it calls them stopped well below that.
 constexpr float kLoggedSteering = 0.5f;
 
+/// How near the fire button's centre a finger must land to count as pressing it, as a share of the display's
+/// height. PUBG Mobile's fire button is about a seventh of the height across at its default size; this allows
+/// for a thumb landing off its middle and for a slightly larger button.
+constexpr float kFireZoneShareOfHeight = 0.09f;
+
+/// The player's fire button counts as held only while the helper keeps saying so: it reports every tick
+/// while a finger is down, so an older report means it went quiet.
+constexpr int64_t kFireReportMaxAgeNs = 250'000'000;
+
 #ifdef AIMBUDDY_DEBUG_HOOKS
 /// Rows reserved for a trace: two minutes of steps.
 constexpr size_t kTraceReserve = 15000;
@@ -177,10 +186,25 @@ void AimLoop::syncDisplayWithHelper() {
     if (display.width <= 0 || display.height <= 0) {
         return;
     }
+    const float fireX = config_.aim.fireX;
+    const float fireY = config_.aim.fireY;
+    const bool fireMoved = fireX != configuredFireX_ || fireY != configuredFireY_;
+    if (session == configuredSession_ && display.version == configuredDisplayVersion_ && !fireMoved) {
+        return;
+    }
     if (session == configuredSession_ && display.version == configuredDisplayVersion_) {
+        // Only the fire button moved (the player placed it in the editor): tell the helper that alone.
+        link_->setFireZone(fireX, fireY, kFireZoneShareOfHeight * static_cast<float>(display.height));
+        configuredFireX_ = fireX;
+        configuredFireY_ = fireY;
         return;
     }
     link_->configure(display.width, display.height, display.rotation);
+    // Where the fire button is, so the helper can say when the player holds it (recoil control pulls
+    // only then). The same place the trigger bot presses, which the player sets in the fire editor.
+    link_->setFireZone(fireX, fireY, kFireZoneShareOfHeight * static_cast<float>(display.height));
+    configuredFireX_ = fireX;
+    configuredFireY_ = fireY;
     controller_.setCrosshair(static_cast<float>(display.width) * 0.5f, static_cast<float>(display.height) * 0.5f);
     if (display.version != configuredDisplayVersion_) {
         controller_.forgetScene();   // the screen turned: the places of the boxes given up on are not the same places now
@@ -202,6 +226,9 @@ PlayerInput AimLoop::readPlayer(int64_t nowNs) {
     PlayerInput player;
     player.steering = lookWatch_.update(nowNs, report.activity, report.atNs, config_.aim.anchorX,
                                         static_cast<float>(display.width), static_cast<float>(display.height));
+    // A report the helper has not renewed for a moment is not believed: a held fire button would
+    // otherwise keep recoil control pulling after the helper went quiet.
+    player.firing = report.activity.fireHeld && report.atNs > 0 && nowNs - report.atNs < kFireReportMaxAgeNs;
     // The log says when the player starts and stops steering (with some slack, so it does not flicker).
     if (player.steering > kLoggedSteering && !loggedSteering_) {
         LOGI("The player is steering the camera");

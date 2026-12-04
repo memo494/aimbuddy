@@ -57,9 +57,11 @@ struct AimSettings {
     float switchHoldSeconds = 0.15f;    ///< ...for this long. (Set both together with setSwitching.)
 
     // --- Recoil control ---
-    float recoilControlPxS = 0.0f;      ///< Steady downward finger drag (finger px/s) while engaged on a target, to
-                                        ///< counter the view's climb during sustained fire. 0 disables it; the player
-                                        ///< tunes it per weapon, since muzzle flash hides the climb from the camera.
+    float recoilControlPxS = 0.0f;      ///< Steady downward finger drag (finger px/s) while firing on a target, to
+                                        ///< counter the view's climb. 0 disables it; the player tunes it per weapon,
+                                        ///< since muzzle flash hides the climb from the camera.
+    float recoilControlScopedPxS = 0.0f;   ///< The same while looking through a scope, where the climb is several times
+                                           ///< larger on screen. 0 disables it there.
 
     // --- Trigger bot (auto-fire) ---
     // A second extra finger that presses the game's fire button once the aim has stayed on a locked
@@ -106,6 +108,7 @@ struct AimOutput {
 /// What the player is doing with their own hands, when it is known.
 struct PlayerInput {
     float steering = 0.0f;  ///< 0 to 1: how much the player's own finger is steering the camera (0 when it is still, or not known).
+    bool firing = false;    ///< The player is holding the game's fire button (known once its place is set), so the view climbs.
 };
 
 /// What the controller saw and did on its latest step. For diagnostics, tests and the overlay.

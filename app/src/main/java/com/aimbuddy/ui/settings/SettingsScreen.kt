@@ -408,6 +408,16 @@ private fun AimGroup(settings: SettingsView, actions: SettingsActions) {
                 onValueChange = { actions.set("recoilControl", it.roundToInt().toString()) },
             )
         }
+        row {
+            val recoilScoped = settings.float("recoilControlScoped", 0f)
+            SliderRow(
+                title = stringResource(R.string.s_recoil_control_scoped),
+                value = recoilScoped,
+                range = 0f..300f,
+                valueText = "${recoilScoped.roundToInt()} px/s",
+                onValueChange = { actions.set("recoilControlScoped", it.roundToInt().toString()) },
+            )
+        }
     }
 }
 
