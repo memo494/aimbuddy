@@ -174,6 +174,8 @@
     <string name="s_processor">Где работает модель</string>
     <string name="s_ignore_teammates">Не замечать союзников</string>
     <string name="s_ignore_teammates_subtitle">Не целиться в тех, над чьей головой зелёный номер союзника. Работает с любой моделью.</string>
+    <string name="s_exclusion_zone">Игнорировать отмеченную область</string>
+    <string name="s_exclusion_zone_subtitle">Обнаружения, центр рамки которых попадает в область, нарисованную в игровом меню, игнорируются. Рисуйте её внизу экрана, где стоит ваш персонаж.</string>
     <string name="s_aim_at">Целиться в</string>
     <string name="s_head">Голова</string>
     <string name="s_chest">Грудь</string>

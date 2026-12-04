@@ -176,6 +176,8 @@
     <string name="s_processor">Detection runs on</string>
     <string name="s_ignore_teammates">Ignore teammates</string>
     <string name="s_ignore_teammates_subtitle">Leaves out anyone with a teammate\'s green number marker above their head, so the assist never aims at a friend. Works for any model.</string>
+    <string name="s_exclusion_zone">Ignore a marked area</string>
+    <string name="s_exclusion_zone_subtitle">Detections whose box centre sits inside the area you draw in the in-game menu are ignored. Draw it low on the screen, where your own character stands.</string>
     <string name="s_aim_at">Aim at</string>
     <string name="s_head">Head</string>
     <string name="s_chest">Chest</string>

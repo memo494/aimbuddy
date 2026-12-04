@@ -25,6 +25,7 @@
 
 #include "app_state.h"
 #include "core/drag_scroller.h"
+#include "core/exclusion_zone.h"
 #include "core/fingerprint.h"
 #include "imgui/imgui.h"
 #include "imgui/imgui_impl_opengl3.h"
@@ -77,6 +78,7 @@ std::atomic<bool> g_menuVisible{false};
 std::atomic<bool> g_zoneEditing{false};   ///< The touch area editor is open. Like the menu, it makes the window take touches.
 std::atomic<bool> g_fireEditing{false};   ///< The fire button editor is open. Like the menu, it makes the window take touches.
 std::atomic<bool> g_editingScope{false};  ///< The button editor places the scope button, not the fire button.
+std::atomic<bool> g_exclusionEditing{false};   ///< The exclusion zone editor is open. Like the menu, it makes the window take touches.
 std::atomic<bool> g_picking{false};       ///< The player is being asked to tap a colour. The window takes the touches for that.
 std::atomic<uint64_t> g_frameCount{0};
 
@@ -459,6 +461,25 @@ int countBodies(const aimbuddy::TrackView* views, int count) {
     return bodies;
 }
 
+/// The saved exclusion zone as a rectangle in overlay window pixels, when one is set. False when
+/// none is set. Only the first zone is drawn: the editor draws one zone today.
+bool exclusionZoneRect(const Settings& settings, const ImVec2& origin, float rect[4]) {
+    aimbuddy::ExclusionZone zones[aimbuddy::kMaxExclusionZones];
+    const int count = aimbuddy::parseExclusionZones(settings.exclusionZones.c_str(), zones, aimbuddy::kMaxExclusionZones);
+    if (count <= 0) {
+        return false;
+    }
+    const aimbuddy::CaptureGeometry geometry = aimbuddy::pipeline().capture().geometry();
+    const ImVec2 windowSize = ImGui::GetIO().DisplaySize;
+    const float displayWidth = geometry.isValid() ? static_cast<float>(geometry.screenWidth) : windowSize.x;
+    const float displayHeight = geometry.isValid() ? static_cast<float>(geometry.screenHeight) : windowSize.y;
+    rect[0] = zones[0].left * displayWidth - origin.x;
+    rect[1] = zones[0].top * displayHeight - origin.y;
+    rect[2] = zones[0].right * displayWidth - origin.x;
+    rect[3] = zones[0].bottom * displayHeight - origin.y;
+    return true;
+}
+
 /// Draws a line, a box or a marker for every target, and the zones the detector and the assist work in.
 void drawGameOverlay(const Settings& settings, const ImVec2& origin, int* bodyCountOut) {
     ImDrawList* list = ImGui::GetBackgroundDrawList();
@@ -475,7 +496,8 @@ void drawGameOverlay(const Settings& settings, const ImVec2& origin, int* bodyCo
     // would sit on top of the game and inside the picture the detector reads, so they only show while
     // the menu or the touch area or fire button editor is open.
     const bool showGuides = g_menuVisible.load(std::memory_order_relaxed) || g_zoneEditing.load(std::memory_order_relaxed) ||
-                            g_fireEditing.load(std::memory_order_relaxed) || g_picking.load(std::memory_order_relaxed);
+                            g_fireEditing.load(std::memory_order_relaxed) || g_exclusionEditing.load(std::memory_order_relaxed) ||
+                            g_picking.load(std::memory_order_relaxed);
     if (showGuides) {
         const float arm = 11.5f;
         const ImU32 crossColor = clearOfTarget(IM_COL32(58, 156, 255, 240), settings);
@@ -547,6 +569,17 @@ void drawGameOverlay(const Settings& settings, const ImVec2& origin, int* bodyCo
     if (settings.showAimReach || showGuides) {
         list->AddCircle(crosshair, settings.aimFovRadius,
                         clearOfTarget(settings.assistEnabled ? kAimFovColor : kAimFovIdleColor, settings), 64, kFovLineWidth);
+    }
+
+    // The marked place, so the player can see what the detector ignores while setting up. It only
+    // shows with the guides: while playing it would sit on top of the game.
+    if (showGuides) {
+        float rect[4];
+        if (exclusionZoneRect(settings, origin, rect)) {
+            list->AddRectFilled(ImVec2(rect[0], rect[1]), ImVec2(rect[2], rect[3]), IM_COL32(255, 180, 60, 46));
+            list->AddRect(ImVec2(rect[0], rect[1]), ImVec2(rect[2], rect[3]), IM_COL32(255, 180, 60, 255), 0.0f, 0,
+                          dp(1.6f));
+        }
     }
 
     // Where the assist's finger rests, so the player can keep their own thumb away from it. The
@@ -729,11 +762,15 @@ float zoneHandleGrabRadius() { return dp(26.0f); }  // how near a finger must la
 float iconHalf() { return dp(22.0f); }
 
 /// What the finger that is down took hold of.
-enum class Grab { kNone, kToolbar, kMove, kResize };
+enum class Grab { kNone, kToolbar, kMove, kResize, kDraw };
 
 Grab g_grab = Grab::kNone;                           ///< GL thread only.
 ImVec2 g_grabOffset = ImVec2(0.0f, 0.0f);            ///< From the finger to the area's centre while moving.
 float g_toolbarRect[4] = {0.0f, 0.0f, 0.0f, 0.0f};   ///< The editor's buttons as drawn last: left, top, right, bottom.
+/// The rectangle the finger is drawing in the exclusion editor, in overlay window pixels, as drawn
+/// last: left, top, right, bottom. GL thread only.
+float g_exclusionDraft[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+bool g_exclusionHasDraft = false;   ///< The finger has drawn a rectangle in this editor session.
 
 /// The size of the display the detector and the assist work in, in pixels.
 ImVec2 displayExtent() {
@@ -819,12 +856,13 @@ bool handlePickTouch(int action, float x, float y, const ImVec2& origin) {
     return true;
 }
 
-/// Closes the tools that draw over the game, which streamer mode does not offer: the touch area editor, the fire button editor, and picking a colour.
+/// Closes the tools that draw over the game, which streamer mode does not offer: the touch area editor, the fire button editor, the exclusion zone editor, and picking a colour.
 void abandonSetupTools() {
     if (g_zoneEditing.load(std::memory_order_relaxed) || g_fireEditing.load(std::memory_order_relaxed) ||
-        g_picking.load(std::memory_order_relaxed)) {
+        g_exclusionEditing.load(std::memory_order_relaxed) || g_picking.load(std::memory_order_relaxed)) {
         g_zoneEditing.store(false, std::memory_order_relaxed);
         g_fireEditing.store(false, std::memory_order_relaxed);
+        g_exclusionEditing.store(false, std::memory_order_relaxed);
         g_picking.store(false, std::memory_order_relaxed);
         g_learnStage = LearnStage::kIdle;
         g_grab = Grab::kNone;
@@ -1109,6 +1147,153 @@ bool handleFireTouch(int action, float x, float y) {
 }
 
 // ---------------------------------------------------------------------------------------------
+// The exclusion zone editor
+// ---------------------------------------------------------------------------------------------
+
+// The exclusion zone is one place on the screen the detector never sees: the player marks it
+// because their own character, a pet, or a piece of scenery keeps being read as an enemy there.
+// While it is open the window takes every touch and the assist is paused, so the player's finger
+// and the assist's never meet. One finger drag draws the rectangle — press is the first corner,
+// drag is the opposite corner, lift sets the draft — and dragging again draws a new one. Done
+// saves it and turns the zone on; Clear wipes it.
+
+/// Closes the menu and opens the editor in its place.
+void openExclusionEditor() {
+    g_menuVisible.store(false, std::memory_order_relaxed);
+    g_exclusionEditing.store(true, std::memory_order_relaxed);
+    g_grab = Grab::kNone;
+    g_exclusionHasDraft = false;
+    resetTouch();
+}
+
+/// Saves the rectangle the finger drew, as fractions of the screen, and turns the zone on. A tap
+/// is not a rectangle: a draft under 8 dp across or down is left unsaved, and the zone that was
+/// there stays.
+void commitExclusionDraft() {
+    if (!g_exclusionHasDraft) {
+        return;
+    }
+    g_exclusionHasDraft = false;
+    const ImVec2 origin(static_cast<float>(g_overlayOriginX.load(std::memory_order_relaxed)),
+                        static_cast<float>(g_overlayOriginY.load(std::memory_order_relaxed)));
+    const ImVec2 extent = displayExtent();
+    if (extent.x <= 0.0f || extent.y <= 0.0f) {
+        return;
+    }
+    const float left = std::min(g_exclusionDraft[0], g_exclusionDraft[2]);
+    const float top = std::min(g_exclusionDraft[1], g_exclusionDraft[3]);
+    const float right = std::max(g_exclusionDraft[0], g_exclusionDraft[2]);
+    const float bottom = std::max(g_exclusionDraft[1], g_exclusionDraft[3]);
+    if (right - left < dp(8.0f) || bottom - top < dp(8.0f)) {
+        return;
+    }
+    aimbuddy::ExclusionZone zone;
+    zone.left = std::clamp((left + origin.x) / extent.x, 0.0f, 1.0f);
+    zone.top = std::clamp((top + origin.y) / extent.y, 0.0f, 1.0f);
+    zone.right = std::clamp((right + origin.x) / extent.x, 0.0f, 1.0f);
+    zone.bottom = std::clamp((bottom + origin.y) / extent.y, 0.0f, 1.0f);
+    char text[64];
+    aimbuddy::formatExclusionZones(&zone, 1, text, sizeof(text));
+    const std::string saved(text);
+    aimbuddy::settingsStore().update([saved](Settings& settings) {
+        settings.exclusionZones = saved;
+        settings.exclusionZoneEnabled = true;   // drawing a zone turns it on
+    });
+}
+
+/// Draws the saved zone and the rectangle being drawn, and the small panel with Done and Clear.
+void drawExclusionEditor(const Settings& settings, const ImVec2& origin) {
+    ImDrawList* list = ImGui::GetBackgroundDrawList();
+    const ImVec2 windowSize = ImGui::GetIO().DisplaySize;
+    list->AddRectFilled(ImVec2(0.0f, 0.0f), windowSize, IM_COL32(0, 0, 0, 110));   // dim the game so the zone stands out
+
+    float rect[4];
+    if (exclusionZoneRect(settings, origin, rect)) {
+        list->AddRectFilled(ImVec2(rect[0], rect[1]), ImVec2(rect[2], rect[3]), IM_COL32(255, 180, 60, 46));
+        list->AddRect(ImVec2(rect[0], rect[1]), ImVec2(rect[2], rect[3]), IM_COL32(255, 180, 60, 255), 0.0f, 0, dp(1.6f));
+    }
+    if (g_exclusionHasDraft) {
+        const float left = std::min(g_exclusionDraft[0], g_exclusionDraft[2]);
+        const float top = std::min(g_exclusionDraft[1], g_exclusionDraft[3]);
+        const float right = std::max(g_exclusionDraft[0], g_exclusionDraft[2]);
+        const float bottom = std::max(g_exclusionDraft[1], g_exclusionDraft[3]);
+        const ImU32 accent = IM_COL32(120, 200, 255, 255);
+        list->AddRectFilled(ImVec2(left, top), ImVec2(right, bottom), IM_COL32(120, 200, 255, 46));
+        list->AddRect(ImVec2(left, top), ImVec2(right, bottom), accent, 0.0f, 0, dp(1.6f));
+    }
+
+    ImGui::SetNextWindowPos(ImVec2(windowSize.x * 0.5f, dp(12.0f)), ImGuiCond_Always, ImVec2(0.5f, 0.0f));
+    const ImGuiWindowFlags flags = ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoCollapse |
+                                   ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_AlwaysAutoResize |
+                                   ImGuiWindowFlags_NoTitleBar;
+    if (ImGui::Begin("##ExclusionEditor", nullptr, flags)) {
+        ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + std::min(dp(280.0f), windowSize.x - dp(40.0f)));
+        ImGui::TextUnformatted(T(Key::ExclusionEditorHint));
+        ImGui::PopTextWrapPos();
+        if (ImGui::Button(T(Key::Done), ImVec2(dp(84.0f), 0.0f))) {
+            commitExclusionDraft();
+            g_exclusionEditing.store(false, std::memory_order_relaxed);
+            g_menuVisible.store(true, std::memory_order_relaxed);
+            g_grab = Grab::kNone;
+            resetTouch();
+        }
+        ImGui::SameLine();
+        if (ImGui::Button(T(Key::ExclusionClear))) {
+            g_exclusionHasDraft = false;
+            aimbuddy::settingsStore().update([](Settings& s) { s.exclusionZones.clear(); });
+        }
+        const ImVec2 position = ImGui::GetWindowPos();
+        const ImVec2 extent = ImGui::GetWindowSize();
+        g_toolbarRect[0] = position.x;
+        g_toolbarRect[1] = position.y;
+        g_toolbarRect[2] = position.x + extent.x;
+        g_toolbarRect[3] = position.y + extent.y;
+    }
+    ImGui::End();
+}
+
+/// Handles a touch while the editor is open: the panel's buttons go to ImGui, the rest draws the rectangle.
+bool handleExclusionTouch(int action, float x, float y) {
+    if (action == 0) {   // finger down: take hold of whatever is under it, or start a rectangle
+        g_grab = Grab::kNone;
+        if (insideRect(g_toolbarRect, x, y)) {
+            g_grab = Grab::kToolbar;
+            queueImGuiDown(x, y);
+            return true;
+        }
+        g_exclusionDraft[0] = x;
+        g_exclusionDraft[1] = y;
+        g_exclusionDraft[2] = x;
+        g_exclusionDraft[3] = y;
+        g_exclusionHasDraft = true;
+        g_grab = Grab::kDraw;
+        return true;
+    }
+    if (action == kTouchCancelled) {
+        if (g_grab == Grab::kToolbar) {
+            resetTouch();
+        }
+        g_grab = Grab::kNone;
+        return true;
+    }
+    // The finger keeps what it took hold of until it lifts, wherever it travels.
+    if (action == 2) {
+        if (g_grab == Grab::kToolbar) {
+            queueImGuiMove(x, y);
+        } else if (g_grab == Grab::kDraw) {
+            g_exclusionDraft[2] = x;
+            g_exclusionDraft[3] = y;
+        }
+        return true;
+    }
+    if (g_grab == Grab::kToolbar) {
+        queueImGuiUp(x, y);
+    }
+    g_grab = Grab::kNone;
+    return true;
+}
+
+// ---------------------------------------------------------------------------------------------
 // The menu
 // ---------------------------------------------------------------------------------------------
 
@@ -1248,6 +1433,8 @@ bool drawProcessorRow(Settings& s) {
     menu::Footnote(T(Key::ProcessorHint));
     return changed;
 }
+/// A button that stands alone in a page is this tall, in font heights, and as wide as the page.
+constexpr float kPageButtonEm = 2.2f;
 
 bool drawVisualsTab(Settings& s) {
     bool changed = false;
@@ -1281,6 +1468,28 @@ bool drawVisualsTab(Settings& s) {
     changed |= menu::Slider(T(Key::DetectionZone), &s.detectionZoneRadius, 100.0f, 650.0f, "%.0f px");
     ImGui::Separator();
 
+    // One place on the screen the detector never sees. The player draws it where something that is
+    // not an enemy keeps being read as one; anything whose box centre sits in it is left out.
+    ImGui::SeparatorText(T(Key::ExclusionTitle));
+    changed |= ImGui::Checkbox(T(Key::ExclusionEnable), &s.exclusionZoneEnabled);
+    menu::Footnote(T(Key::ExclusionHint));
+    const ImVec2 zoneButtonSize(menu::ContentWidth(), kPageButtonEm * ImGui::GetFontSize());
+    ImGui::BeginDisabled(overlayHidden(s));   // the editor draws over the game
+    if (menu::PillButton(T(Key::ExclusionSet), zoneButtonSize, menu::PillStyle::kTinted)) {
+        openExclusionEditor();
+    }
+    if (!s.exclusionZones.empty()) {
+        if (menu::PillButton(T(Key::ExclusionClear), zoneButtonSize, menu::PillStyle::kTinted)) {
+            s.exclusionZones.clear();
+            changed = true;
+        }
+    }
+    ImGui::EndDisabled();
+    if (overlayHidden(s)) {
+        menu::Footnote(T(Key::NotInStreamerMode));
+    }
+    ImGui::Separator();
+
     changed |= ImGui::Checkbox(T(Key::ShowAnchor), &s.showAnchor);
     if (s.showAnchor) {
         changed |= menu::Slider(T(Key::AnchorOpacity), &s.anchorOpacity, 0.1f, 1.0f, "%.2f");
@@ -1297,9 +1506,6 @@ bool drawVisualsTab(Settings& s) {
     }
     return changed;
 }
-
-/// A button that stands alone in a page is this tall, in font heights, and as wide as the page.
-constexpr float kPageButtonEm = 2.2f;
 
 bool drawAimTab(Settings& s) {
     bool changed = false;
@@ -1763,6 +1969,9 @@ Java_com_aimbuddy_OverlayNative_drawFrame(JNIEnv* /* env */, jclass /* clazz */)
         } else if (g_fireEditing.load(std::memory_order_relaxed)) {
             drawFireEditor(settings, origin);
             g_menuWasVisible = false;
+        } else if (g_exclusionEditing.load(std::memory_order_relaxed)) {
+            drawExclusionEditor(settings, origin);
+            g_menuWasVisible = false;
         } else if (g_menuVisible.load(std::memory_order_relaxed)) {
             Settings edited = settings;
             if (drawMenu(edited, bodyCount)) {
@@ -1827,6 +2036,9 @@ Java_com_aimbuddy_OverlayNative_touch(JNIEnv* /* env */, jclass /* clazz */, jin
     if (g_fireEditing.load(std::memory_order_relaxed)) {
         return handleFireTouch(action, x, y) ? JNI_TRUE : JNI_FALSE;
     }
+    if (g_exclusionEditing.load(std::memory_order_relaxed)) {
+        return handleExclusionTouch(action, x, y) ? JNI_TRUE : JNI_FALSE;
+    }
     if (!g_menuVisible.load(std::memory_order_relaxed)) {
         return JNI_FALSE;
     }
@@ -1855,7 +2067,8 @@ Java_com_aimbuddy_OverlayNative_touch(JNIEnv* /* env */, jclass /* clazz */, jin
 extern "C" JNIEXPORT jboolean JNICALL
 Java_com_aimbuddy_OverlayNative_wantsTouches(JNIEnv* /* env */, jclass /* clazz */) {
     const bool wanted = g_menuVisible.load(std::memory_order_relaxed) || g_zoneEditing.load(std::memory_order_relaxed) ||
-                        g_fireEditing.load(std::memory_order_relaxed) || g_picking.load(std::memory_order_relaxed);
+                        g_fireEditing.load(std::memory_order_relaxed) || g_exclusionEditing.load(std::memory_order_relaxed) ||
+                        g_picking.load(std::memory_order_relaxed);
     return wanted ? JNI_TRUE : JNI_FALSE;
 }
 
@@ -1878,6 +2091,7 @@ Java_com_aimbuddy_OverlayNative_showMenu(JNIEnv* /* env */, jclass /* clazz */, 
     if (visible != JNI_TRUE) {
         g_zoneEditing.store(false, std::memory_order_relaxed);
         g_fireEditing.store(false, std::memory_order_relaxed);
+        g_exclusionEditing.store(false, std::memory_order_relaxed);
         g_picking.store(false, std::memory_order_relaxed);
     }
 }
@@ -1887,6 +2101,9 @@ extern "C" bool IsZoneEditorOpen() { return g_zoneEditing.load(std::memory_order
 
 /// Whether the fire button editor is open, so the assist can be paused while the player moves the button.
 extern "C" bool IsFireEditorOpen() { return g_fireEditing.load(std::memory_order_relaxed); }
+
+/// Whether the exclusion zone editor is open, so the assist can be paused while the player draws the zone.
+extern "C" bool IsExclusionEditorOpen() { return g_exclusionEditing.load(std::memory_order_relaxed); }
 
 /// How many frames the overlay has drawn, so Kotlin can tell a stuck renderer from a working one.
 extern "C" JNIEXPORT jlong JNICALL

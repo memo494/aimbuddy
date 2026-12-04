@@ -15,6 +15,7 @@
 #include "../core/camera_motion.h"
 #include "../core/colour_blobs.h"
 #include "../core/detection_batch.h"
+#include "../core/exclusion_zone.h"
 #include "../core/frame_thinner.h"
 #include "../core/gate_policy.h"
 #include "../core/global_motion.h"
@@ -144,6 +145,12 @@ public:
     /// chosen processor (loading it onto the GPU takes a second or two with no detections), and a line
     /// saying what was chosen and why goes to the session log.
     void setProcessor(int value) { processor_.store(value, std::memory_order_relaxed); }
+    /// The player's exclusion zone: detections whose box centre sits in a place the player marked
+    /// on the screen are left out before they reach the tracker. Thread safe; the text is only
+    /// re-read when it changes, so calling it every frame costs one string comparison. A zone
+    /// covering more than 80% of the screen is treated as unset, and the change is written to the
+    /// session log.
+    void setExclusionZone(bool enabled, const std::string& zonesText);
 
     /// The most detections a second to run, for when the phone is getting hot. Zero or less lifts the limit. Thread safe.
     /// The camera is looked at no more often than that either.
@@ -273,6 +280,15 @@ private:
     std::atomic<int> processor_{0};        ///< The player's processor setting, as set; see setProcessor().
     Processor appliedProcessor_ = Processor::kAuto;   ///< The setting the backend was last chosen for. Pipeline thread only.
     GateVerdict tfliteVerdict_;            ///< What the last TFLite backend choice decided, and why. Pipeline thread only.
+    std::atomic<bool> exclusionZoneEnabled_{false};
+    /// The marked places, as parsed from the settings text. Guarded by exclusionMutex_: the UI
+    /// thread writes them when the settings change, the pipeline thread reads them once a frame.
+    /// Mutable so the session log, which is built from a const method, can read them too.
+    mutable std::mutex exclusionMutex_;
+    mutable ExclusionZone exclusionZones_[kMaxExclusionZones];
+    mutable int exclusionZoneCount_ = 0;
+    mutable std::string exclusionZonesText_;
+    std::atomic<uint64_t> exclusionDropped_{0};   ///< Boxes the zone has dropped since the run started.
     /// The loaded model has no ignore class, so detections where the player's own character
     /// stands are left out before they reach the tracker. Set when the profile changes, while
     /// stopped; read on the pipeline thread.

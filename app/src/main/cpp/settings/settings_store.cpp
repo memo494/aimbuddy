@@ -46,6 +46,8 @@ void visitFields(Settings_& s, Visitor&& visit) {
     visit("ignoreOwnCharacter", s.ignoreOwnCharacter);
     visit("ignoreTeammates", s.ignoreTeammates);
     visit("processor", s.processor);
+    visit("exclusionZoneEnabled", s.exclusionZoneEnabled);
+    visit("exclusionZones", s.exclusionZones);
     visit("detector", s.detector);
     visit("colourLearned", s.colourLearned);
     visit("colourHue", s.colourHue);
@@ -105,6 +107,7 @@ struct Writer {
     void operator()(const char* name, float value) const { *out << name << '=' << value << '\n'; }
     void operator()(const char* name, int value) const { *out << name << '=' << value << '\n'; }
     void operator()(const char* name, bool value) const { *out << name << '=' << (value ? 1 : 0) << '\n'; }
+    void operator()(const char* name, const std::string& value) const { *out << name << '=' << value << '\n'; }
 };
 
 /// Reads a number that starts `text`. False for text with no number in it, and for a value that is not finite:
@@ -158,6 +161,11 @@ struct Reader {
             }
         }
     }
+    void operator()(const char* name, std::string& field) const {
+        if (const std::string* text = find(name)) {
+            field = *text;
+        }
+    }
 };
 
 /// Sets the one field whose name matches, from text. Text that is not a number changes nothing.
@@ -179,6 +187,11 @@ struct Setter {
         int number = field ? 1 : 0;
         (*this)(fieldName, number);
         field = number != 0;
+    }
+    void operator()(const char* fieldName, std::string& field) const {
+        if (*name == fieldName) {
+            field = *value;
+        }
     }
 };
 
