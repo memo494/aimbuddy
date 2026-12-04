@@ -73,6 +73,7 @@ public:
 
         // What a real match adds. All of it is off unless set, so the tests above are not touched.
         std::function<void(float, float*, float*)> playerTurn{};  ///< The player's own turning: how fast the scene slides, in px/s, at a time in seconds.
+        std::function<bool(float)> firingAt{};                     ///< Whether the player holds the fire button, at a time in seconds.
         std::vector<FalseBox> falseBoxes{};                       ///< Boxes the detector reports that are not the target.
         std::function<void(std::vector<Detection>*)> filterDetections{};   ///< Detections are passed through this before they reach the tracker, when set: the pipeline's own-character filter lives here, so a simulated game can judge the same rule the app applies.
         float strayRate = 0.0f;                                  ///< Chance, per frame, of one more false box that appears in that frame only.
@@ -460,7 +461,11 @@ private:
     }
 
     void runController(int64_t nowNs) {
-        const AimOutput out = controller_.step(nowNs, tracker_, profile_, PlayerInput());
+        PlayerInput player;
+        if (truth_.firingAt) {
+            player.firing = truth_.firingAt(static_cast<float>(nowNs - kStartMs * kMs) * 1e-9f);
+        }
+        const AimOutput out = controller_.step(nowNs, tracker_, profile_, player);
         if (out.action == AimAction::kTouchDown) {
             fingerX_ = out.x;
             fingerY_ = out.y;

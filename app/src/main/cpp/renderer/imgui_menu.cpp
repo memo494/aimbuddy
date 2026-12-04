@@ -1528,6 +1528,8 @@ bool drawAimTab(Settings& s) {
     changed |= menu::Slider(T(Key::RecoilControl), &s.recoilControl, 0.0f, 100.0f, "%.0f px/s");
     changed |= menu::Slider(T(Key::RecoilControlScoped), &s.recoilControlScoped, 0.0f, 300.0f, "%.0f px/s");
     menu::Footnote(T(Key::RecoilHint));
+    changed |= ImGui::Checkbox(T(Key::RecoilAutoLearn), &s.recoilAutoLearn);
+    menu::Footnote(T(Key::RecoilAutoLearnHint));
     ImGui::BeginDisabled(overlayHidden(s));   // the editor draws over the game
     if (menu::PillButton(T(Key::MoveFirePoint), ImVec2(menu::ContentWidth(), kPageButtonEm * ImGui::GetFontSize()),
                          menu::PillStyle::kTinted)) {
@@ -1544,10 +1546,9 @@ bool drawAimTab(Settings& s) {
         openFireEditor(true);
     }
     ImGui::EndDisabled();
-    if (s.scopeButtonSet) {
-        const char* scopeModes[] = {T(Key::ScopeModeTap), T(Key::ScopeModeHold)};
-        changed |= menu::Choice(T(Key::ScopeMode), &s.scopeMode, scopeModes, 2);
-    }
+    // Shown always, so the player can match the game's setting before or after placing the button.
+    const char* scopeModes[] = {T(Key::ScopeModeTap), T(Key::ScopeModeHold)};
+    changed |= menu::Choice(T(Key::ScopeMode), &s.scopeMode, scopeModes, 2);
 
     ImGui::SeparatorText(T(Key::CalibrationTitle));
     ImGui::TextWrapped("%s", T(Key::CalibrationHint));

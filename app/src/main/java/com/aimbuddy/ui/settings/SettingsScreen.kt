@@ -419,6 +419,15 @@ private fun AimGroup(settings: SettingsView, actions: SettingsActions) {
                 onValueChange = { actions.set("recoilControlScoped", it.roundToInt().toString()) },
             )
         }
+        toggleRow("recoilAutoLearn", R.string.s_recoil_auto_learn, true, settings, actions, subtitle = R.string.s_recoil_auto_learn_subtitle)
+        row {
+            SegmentedRow(
+                title = stringResource(R.string.s_scope_mode),
+                options = listOf(stringResource(R.string.s_scope_tap), stringResource(R.string.s_scope_hold)),
+                selected = settings.int("scopeMode", 0).coerceIn(0, 1),
+                onSelect = { actions.set("scopeMode", it.toString()) },
+            )
+        }
     }
 }
 

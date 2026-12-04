@@ -63,6 +63,7 @@ void visitFields(Settings_& s, Visitor&& visit) {
     visit("aimSwitching", s.aimSwitching);
     visit("recoilControl", s.recoilControl);
     visit("recoilControlScoped", s.recoilControlScoped);
+    visit("recoilAutoLearn", s.recoilAutoLearn);
     visit("scopeButtonSet", s.scopeButtonSet);
     visit("scopeButtonX", s.scopeButtonX);
     visit("scopeButtonY", s.scopeButtonY);

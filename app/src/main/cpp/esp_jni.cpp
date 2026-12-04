@@ -130,6 +130,7 @@ aimbuddy::AimLoopConfig makeAimLoopConfig() {
     config.aim.setSwitching(static_cast<aimbuddy::Switching>(settings.aimSwitching));
     config.aim.recoilControlPxS = settings.recoilControl;
     config.aim.recoilControlScopedPxS = settings.recoilControlScoped;
+    config.aim.recoilAutoLearn = settings.recoilAutoLearn;
     const aimbuddy::TouchArea touchArea = settings.touchAreaOn(displayWidth, displayHeight);
     config.aim.anchorX = touchArea.centerX;
     config.aim.anchorY = touchArea.centerY;
@@ -198,6 +199,17 @@ void keepLearnedColour(bool found, const aimbuddy::ColourRange& range) {
 /// Keeps what the aim loop measured about the game's camera, for the hipfire state and the
 /// scoped one, so the next run starts close to right in both. A state that was never measured
 /// reports a confidence of zero and is left alone.
+/// Keeps the recoil rates the aim learned from the player's sprays, so the sliders show them and the next run starts there.
+void keepLearnedRecoil(float hipfirePxS, float scopedPxS) {
+    g_settingsStore.update([hipfirePxS, scopedPxS](Settings& current) {
+        if (!current.recoilAutoLearn) {
+            return;   // switched off since: the player's values stay
+        }
+        current.recoilControl = hipfirePxS;
+        current.recoilControlScoped = scopedPxS;
+    });
+}
+
 void keepLearnedCamera(const aimbuddy::CameraResponse& hipfire, float hipfireConfidence,
                        const aimbuddy::CameraResponse& scoped, float scopedConfidence) {
     Settings settings = g_settingsStore.get();
@@ -536,6 +548,8 @@ JNIEXPORT jboolean JNICALL Java_com_aimbuddy_NativeBridge_start(JNIEnv* /* env *
     g_pipeline.start();
     g_aimLoop.setConfigSource(makeAimLoopConfig);
     g_aimLoop.setLearnedSink(keepLearnedCamera);
+    g_aimLoop.setRecoilSink(keepLearnedRecoil);
+    g_aimLoop.setSessionNote([](const char* line) { g_pipeline.noteSessionLine(line); });
     g_aimLoop.start();
     return JNI_TRUE;
 }

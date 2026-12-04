@@ -1,3 +1,4 @@
+#include <cstdio>
 #include <algorithm>
 #include <cmath>
 #include <limits>
@@ -1189,4 +1190,67 @@ TEST(trigger_tap_mode_taps_repeatedly_while_on_target) {
     const TriggerRig::Count count = rig.step(100, 176);   // 100 to 1500 ms: five taps
     CHECK(count.downs == 5);
     CHECK(count.ups == 5);
+}
+
+namespace {
+
+/// Sprays at a standing target, 1.5 s of fire then 0.5 s of rest, while the view climbs at `climbPxS` (screen
+/// px/s) during each spray. Returns how far below the crosshair the target sat, on average, in the second half
+/// of the last three sprays; `learnedOut` gets the hipfire recoil rate in use at the end.
+float sprayAtClimbingView(bool learn, float climbPxS, int sprays, float* learnedOut) {
+    AimSettings settings = baseSettings();
+    settings.anchorRadiusPx = 100000.0f;
+    settings.recoilAutoLearn = learn;
+    SimulatedGame::Truth truth;
+    const auto firing = [](float t) { return std::fmod(t, 2.0f) >= 0.2f && std::fmod(t, 2.0f) < 1.7f; };
+    truth.firingAt = firing;
+    truth.playerTurn = [climbPxS, firing](float t, float* x, float* y) {
+        *x = 0.0f;
+        *y = firing(t) ? climbPxS : 0.0f;   // the view climbs: the scene slides down the screen
+    };
+    SimulatedGame::Belief belief;
+    belief.learn = false;
+    SimulatedGame game(truth, settings, [](float, float* x, float* y) { *x = 1200.0f; *y = 540.0f; }, 7, belief);
+    const float seconds = 2.0f * static_cast<float>(sprays);
+    float errorSum = 0.0f;
+    int errorCount = 0;
+    game.run(seconds, [&](float t, float, float errorY) {
+        const float inSpray = std::fmod(t, 2.0f);
+        if (t >= seconds - 6.0f && inSpray >= 0.95f && inSpray < 1.7f) {
+            errorSum += errorY;
+            ++errorCount;
+        }
+    });
+    float hipfire = settings.recoilControlPxS;
+    float scoped = 0.0f;
+    game.controller().takeLearnedRecoil(&hipfire, &scoped);
+    *learnedOut = hipfire;
+    return errorSum / static_cast<float>(std::max(errorCount, 1));
+}
+
+}  // namespace
+
+TEST(recoil_learning_takes_out_the_error_a_steady_climb_leaves) {
+    float learned = 0.0f;
+    const float fixedError = sprayAtClimbingView(false, 90.0f, 15, &learned);
+    const float learnedError = sprayAtClimbingView(true, 90.0f, 15, &learned);
+    // The feedback alone leaves the target sitting below the crosshair while spraying.
+    CHECK(fixedError > 2.0f);
+    // Learning finds a pull near the climb (90 px/s on screen = 60 finger px/s at gain 1.5)...
+    CHECK(learned > 40.0f && learned < 90.0f);
+    // ...and the leftover shrinks.
+    CHECK(std::fabs(learnedError) < 0.6f * fixedError);
+}
+
+TEST(trigger_lifts_its_finger_and_stays_off_while_the_player_fires) {
+    TriggerRig rig;
+    CHECK(rig.step(100, 26).downs == 1);   // the bot is firing
+    PlayerInput player;
+    player.firing = true;                  // the player's own thumb lands on the fire button
+    const TriggerRig::Count whilePlayerFires = rig.step(308, 26, player);
+    CHECK(whilePlayerFires.ups == 1);      // the bot's finger lifts at once...
+    CHECK(whilePlayerFires.downs == 0);    // ...and does not press again while the player fires
+    CHECK(!rig.controller->isTriggerFiring());
+    // The player lets go: the bot may fire again after its hold time.
+    CHECK(rig.step(516, 26).downs == 1);
 }

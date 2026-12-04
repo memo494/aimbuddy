@@ -182,6 +182,11 @@
     <string name="s_centre">Центр</string>
     <string name="s_strength">Сила</string>
     <string name="s_recoil_control_scoped">Контроль отдачи в прицеле</string>
+    <string name="s_recoil_auto_learn">Учиться отдаче по очередям</string>
+    <string name="s_recoil_auto_learn_subtitle">Пока вы стреляете по цели, оба значения отдачи выше подстраиваются сами. Ручное изменение ползунка задаёт новую отправную точку.</string>
+    <string name="s_scope_mode">Прицел открывается</string>
+    <string name="s_scope_tap">Нажатием</string>
+    <string name="s_scope_hold">Удержанием</string>
     <string name="s_recoil_control">Контроль отдачи</string>
     <string name="s_reach">Дальность</string>
     <string name="s_prefer">Выбор цели</string>

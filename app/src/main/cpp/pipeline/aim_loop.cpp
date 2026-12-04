@@ -4,6 +4,7 @@
 #include <time.h>
 
 #include <algorithm>
+#include <cstdarg>
 #include <cstdio>
 
 #include "../core/display_bounds.h"
@@ -56,6 +57,12 @@ constexpr int64_t kFireReportMaxAgeNs = 250'000'000;
 /// The same for the scope button, which is smaller than the fire button and sits among others (jump,
 /// crouch), so a finger must land nearer its middle.
 constexpr float kScopeZoneShareOfHeight = 0.065f;
+
+/// A lift of the fire finger is sent this many more times, this far apart (see AimLoop::liftFire).
+constexpr int kFireUpRepeats = 3;
+constexpr int64_t kFireUpRepeatGapNs = 40'000'000;
+/// A fire hold at least this long is written to the session log, so a stuck finger shows there.
+constexpr float kLongFireHoldS = 1.5f;
 
 #ifdef AIMBUDDY_DEBUG_HOOKS
 /// Rows reserved for a trace: two minutes of steps.
@@ -175,6 +182,24 @@ void AimLoop::refreshConfig(int64_t nowNs) {
     reportLearned(nowNs);
 }
 
+/// Passes recoil rates the controller learned on to be kept, at most once every few seconds: a spray
+/// can move them every second, and each keep writes the settings file.
+void AimLoop::reportLearnedRecoil(int64_t nowNs) {
+    float hipfire = 0.0f;
+    float scoped = 0.0f;
+    if (controller_.takeLearnedRecoil(&hipfire, &scoped)) {
+        pendingRecoil_ = true;
+        pendingRecoilHipfire_ = hipfire;
+        pendingRecoilScoped_ = scoped;
+    }
+    if (pendingRecoil_ && recoilSink_ && nowNs - lastRecoilReportNs_ >= kLearnedReportNs) {
+        lastRecoilReportNs_ = nowNs;
+        pendingRecoil_ = false;
+        note("Recoil learned: hipfire %.0f px/s, scoped %.0f px/s", pendingRecoilHipfire_, pendingRecoilScoped_);
+        recoilSink_(pendingRecoilHipfire_, pendingRecoilScoped_);
+    }
+}
+
 void AimLoop::reportLearned(int64_t nowNs) {
     if (!learnedSink_ || !motion_->hasLearned() || nowNs - lastLearnedReportNs_ < kLearnedReportNs) {
         return;
@@ -244,7 +269,7 @@ void AimLoop::readScope(const touch::TouchLink::PlayerReport& report, int64_t no
         if (scopeFromButton_) {
             scopeFromButton_ = false;
             motion_->setScopeFromButton(false);
-            LOGI("Scope: read from the picture again (no scope button)");
+            note("Scope: read from the picture again (no scope button)");
         }
         return;
     }
@@ -253,7 +278,7 @@ void AimLoop::readScope(const touch::TouchLink::PlayerReport& report, int64_t no
         motion_->setScopeFromButton(true);
         motion_->setScoped(false);
         loggedScoped_ = false;
-        LOGI("Scope: told by the scope button (%s mode)", config_.scopeMode == ScopeButton::kHold ? "hold" : "tap");
+        note("Scope: told by the scope button (%s mode)", config_.scopeMode == ScopeButton::kHold ? "hold" : "tap");
     }
     if (report.atNs <= 0) {
         return;   // the helper has not said anything yet
@@ -263,7 +288,20 @@ void AimLoop::readScope(const touch::TouchLink::PlayerReport& report, int64_t no
     if (scoped != loggedScoped_) {
         motion_->setScoped(scoped);
         loggedScoped_ = scoped;
-        LOGI("Scope: %s", scoped ? "on" : "off");
+        note("Scope: %s", scoped ? "on" : "off");
+    }
+}
+
+/// A line for the session log the player exports, and for logcat.
+void AimLoop::note(const char* format, ...) {
+    char line[192];
+    va_list args;
+    va_start(args, format);
+    std::vsnprintf(line, sizeof(line), format, args);
+    va_end(args);
+    LOGI("%s", line);
+    if (sessionNote_) {
+        sessionNote_(line);
     }
 }
 
@@ -311,8 +349,7 @@ void AimLoop::sendOutput(const AimOutput& output) {
         // The step above lifts the fire finger in the controller, but its output is discarded,
         // so lift it here too: a fire finger left down would keep firing.
         if (fireDown_.load(std::memory_order_relaxed)) {
-            link_->fireUp();
-            fireDown_.store(false, std::memory_order_relaxed);
+            liftFire(steadyNowNs());
         }
         return;
     }
@@ -336,16 +373,16 @@ void AimLoop::sendOutput(const AimOutput& output) {
             if (clampDisplayPoint(&fireX, &fireY, display.width, display.height)) {
                 link_->fireDown(fireX, fireY);
                 fireDown_.store(true, std::memory_order_relaxed);
+                fireDownSinceNs_ = steadyNowNs();
+                fireUpRepeats_ = 0;
             } else {
                 LOGW("Rejected invalid fire output; releasing the fire finger");
-                link_->fireUp();
-                fireDown_.store(false, std::memory_order_relaxed);
+                liftFire(steadyNowNs());
             }
             break;
         }
         case TriggerAction::kFireUp:
-            link_->fireUp();
-            fireDown_.store(false, std::memory_order_relaxed);
+            liftFire(steadyNowNs());
             break;
         case TriggerAction::kNone:
             break;
@@ -371,6 +408,8 @@ void AimLoop::stepWhileActive(int64_t nowNs) {
             return;
         }
         sendOutput(controller_.step(nowNs, *tracker_, *profile_, readPlayer(nowNs)));
+        repeatFireUp(nowNs);
+        reportLearnedRecoil(nowNs);
 #ifdef AIMBUDDY_DEBUG_HOOKS
         recordTrace(nowNs);
 #endif
@@ -421,9 +460,41 @@ void AimLoop::forgetFinger(int64_t nowNs) {
     (void)controller_.step(nowNs, *tracker_, *profile_, PlayerInput());   // the lift has nowhere to go; this clears the state
     // The step above lifts the fire finger in the controller, but its output is discarded, so lift it here too.
     if (fireDown_.load(std::memory_order_relaxed)) {
-        link_->fireUp();
-        fireDown_.store(false, std::memory_order_relaxed);
+        liftFire(nowNs);
     }
+}
+
+/// Lifts the trigger bot's fire finger. The link drops a request it cannot send at once, and a lost
+/// lift would leave the finger on the fire button: the game keeps firing, and the fire button, which
+/// also turns the camera, stays held by a finger that never moves — the screen seems to freeze. So
+/// the lift is sent again a few times over the next moments (a lift of a finger already up does
+/// nothing on the helper's side), and until it has gone out at least once.
+void AimLoop::liftFire(int64_t nowNs) {
+    const bool sent = link_->fireUp();
+    if (fireDown_.load(std::memory_order_relaxed) && fireDownSinceNs_ > 0) {
+        const float heldS = static_cast<float>(nowNs - fireDownSinceNs_) * 1e-9f;
+        if (heldS >= kLongFireHoldS) {
+            note("Fire finger: held %.1f s", heldS);
+        }
+    }
+    fireDown_.store(false, std::memory_order_relaxed);
+    fireDownSinceNs_ = 0;
+    fireUpRepeats_ = sent ? kFireUpRepeats : kFireUpRepeats + 1;
+    nextFireUpRepeatNs_ = nowNs + kFireUpRepeatGapNs;
+}
+
+/// Sends the owed repeats of a fire lift (see liftFire), one every few tens of milliseconds.
+void AimLoop::repeatFireUp(int64_t nowNs) {
+    if (fireUpRepeats_ <= 0 || fireDown_.load(std::memory_order_relaxed) || nowNs < nextFireUpRepeatNs_) {
+        return;
+    }
+    if (link_->fireUp()) {
+        --fireUpRepeats_;
+    } else if (!loggedLostFireUp_) {
+        note("Fire finger: a lift could not be sent at once; sending it again");
+        loggedLostFireUp_ = true;
+    }
+    nextFireUpRepeatNs_ = nowNs + kFireUpRepeatGapNs;
 }
 
 void AimLoop::standDown(int64_t nowNs) {
@@ -438,7 +509,7 @@ void AimLoop::standDown(int64_t nowNs) {
             link_->aimUp();
         }
         if (fireDown_.load(std::memory_order_relaxed)) {
-            link_->fireUp();
+            liftFire(nowNs);
         }
         link_->release();
     }

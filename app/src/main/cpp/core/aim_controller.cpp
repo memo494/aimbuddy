@@ -152,6 +152,16 @@ constexpr float kBlindTravelLoss = 0.75f;
 
 /// While shooting, how many times the usual vertical cap a step against the view's climb may be.
 constexpr float kShootingDownCapFactor = 3.0f;
+
+/// Recoil learning only reads a target that is not moving up or down by itself faster than this share of its
+/// height a second (a crouch or a jump would read as recoil), while the player's own thumb is not steering
+/// harder than this, and while the aim is still on the target (within one height of it).
+constexpr float kRecoilSampleMaxSpeedY = 0.6f;
+constexpr float kRecoilSampleMaxSteering = 0.3f;
+constexpr float kRecoilSampleMinConfidence = 0.3f;
+/// The highest rates the settings allow, hipfire and scoped, px/s.
+constexpr float kRecoilMaxPxS = 100.0f;
+constexpr float kRecoilScopedMaxPxS = 300.0f;
 constexpr float kBlindClosingLoss = 0.5f;
 
 /// Finger travel that may be on its way at once, for a camera response trusted to `confidence` (0 to 1)
@@ -467,7 +477,10 @@ TriggerAction AimController::continueTrigger(int64_t nowNs, bool aimGood) {
 /// the old one at once.
 TriggerAction AimController::updateTrigger(int64_t nowNs, const Pursuit* pursuit, const PlayerInput& player,
                                            bool releaseNow) {
-    if (!settings_.triggerEnabled || releaseNow) {
+    // The player's own thumb on the fire button wins: two fingers on one button confuse the game (it
+    // follows one of them, and the player's drag on the button may stop turning the camera), so the
+    // trigger bot lifts its finger at once and does not press while the player fires.
+    if (!settings_.triggerEnabled || releaseNow || player.firing) {
         if (triggerDown_) {
             resetTrigger();
             return TriggerAction::kFireUp;
@@ -528,7 +541,35 @@ void AimController::attachTrigger(AimOutput* out, int64_t nowNs, const Pursuit* 
         out->fireY = settings_.fireY;
     }
     telemetry_.firing = triggerDown_;
+    learnRecoil(nowNs, pursuit, player);
     telemetry_.inFireZone = pursuit != nullptr && pursuit->inFireZone(crosshairX_, crosshairY_);
+}
+
+/// Feeds recoil learning one step: whether the player (or the trigger bot) is shooting, and, once per new
+/// detection of a target fit to read, how far it sits below the aim point in finger pixels.
+void AimController::learnRecoil(int64_t nowNs, const Pursuit* pursuit, const PlayerInput& player) {
+    if (!settings_.recoilAutoLearn) {
+        return;
+    }
+    const bool scoped = motion_->isScoped();
+    const bool shooting = player.firing || triggerDown_;
+    bool sampleOk = false;
+    float fingerErrorY = 0.0f;
+    if (pursuit != nullptr && pursuit->body != nullptr) {
+        const TrackView& body = *pursuit->body;
+        const CameraResponse response = motion_->response();
+        const float gainY = std::clamp(response.gainY, 0.05f, 100.0f);
+        sampleOk = body.lastSeenNs > 0 && body.lastSeenNs != recoilSampleSeenNs_ && std::isfinite(body.velocityY) &&
+                   std::fabs(body.velocityY) < kRecoilSampleMaxSpeedY * body.height &&
+                   player.steering <= kRecoilSampleMaxSteering && pursuit->distance < body.height &&
+                   motion_->confidence() >= kRecoilSampleMinConfidence && std::isfinite(pursuit->errorY);
+        if (sampleOk) {
+            recoilSampleSeenNs_ = body.lastSeenNs;
+            fingerErrorY = pursuit->errorY / gainY;
+        }
+    }
+    recoilLearner_.observe(nowNs, shooting, scoped ? RecoilLearner::kScoped : RecoilLearner::kHipfire, sampleOk,
+                           fingerErrorY, scoped ? kRecoilScopedMaxPxS : kRecoilMaxPxS);
 }
 
 void AimController::rankTargets(const TrackView* views, int count, const ModelProfile& profile, Candidate* best,
@@ -903,7 +944,11 @@ AimController::FingerStep AimController::planFingerStep(int64_t nowNs, const Cam
     // was only watching. Through a scope the climb is several times larger on screen, so a scope has
     // its own rate. Both are off (0) by default, so nothing changes until the player sets them.
     const bool shooting = player.firing || triggerDown_;
-    const float recoilPxS = motion_->isScoped() ? settings_.recoilControlScopedPxS : settings_.recoilControlPxS;
+    const bool scoped = motion_->isScoped();
+    const float settingPxS = scoped ? settings_.recoilControlScopedPxS : settings_.recoilControlPxS;
+    const float recoilPxS = settings_.recoilAutoLearn
+                                ? recoilLearner_.rate(scoped ? RecoilLearner::kScoped : RecoilLearner::kHipfire, settingPxS)
+                                : settingPxS;
     if (shooting && recoilPxS > 0.0f) {
         step.y += recoilPxS * dt * yDirection;
     }

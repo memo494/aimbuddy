@@ -9,6 +9,7 @@
 #include "aim_point.h"
 #include "camera_motion.h"
 #include "model_profile.h"
+#include "recoil_learner.h"
 #include "tracker.h"
 
 namespace aimbuddy {
@@ -62,6 +63,8 @@ struct AimSettings {
                                         ///< since muzzle flash hides the climb from the camera.
     float recoilControlScopedPxS = 0.0f;   ///< The same while looking through a scope, where the climb is several times
                                            ///< larger on screen. 0 disables it there.
+    bool recoilAutoLearn = false;       ///< Learn both rates from the player's sprays (see RecoilLearner), starting from
+                                        ///< the values above; a value the player sets by hand is taken over at once.
 
     // --- Trigger bot (auto-fire) ---
     // A second extra finger that presses the game's fire button once the aim has stayed on a locked
@@ -178,6 +181,8 @@ public:
 
     /// Replaces the settings. Call from the same thread as step().
     void setSettings(const AimSettings& settings) { settings_ = settings; }
+    /// True once after recoil learning changed a rate, with both rates (px/s), to be kept in the settings.
+    bool takeLearnedRecoil(float* hipfirePxS, float* scopedPxS) { return recoilLearner_.takeChange(hipfirePxS, scopedPxS); }
     const AimSettings& settings() const { return settings_; }
 
     /// Where the in-game crosshair is, in display pixels.
@@ -305,6 +310,7 @@ private:
     // `releaseNow` lifts the fire finger at once (a decoy, a dead finger, the assist switched off).
     TriggerAction updateTrigger(int64_t nowNs, const Pursuit* pursuit, const PlayerInput& player, bool releaseNow);
     void attachTrigger(AimOutput* out, int64_t nowNs, const Pursuit* pursuit, const PlayerInput& player, bool releaseNow);
+    void learnRecoil(int64_t nowNs, const Pursuit* pursuit, const PlayerInput& player);
     void resetTrigger();
     TriggerAction startTrigger(int64_t nowNs, int targetId);
     TriggerAction continueTrigger(int64_t nowNs, bool aimGood);
@@ -385,6 +391,8 @@ private:
     float fingerY_ = 0.0f;
     float previousStepX_ = 0.0f;  ///< Filter state, cleared whenever the target is reached or touch is released.
     float previousStepY_ = 0.0f;
+    RecoilLearner recoilLearner_;
+    int64_t recoilSampleSeenNs_ = 0;   ///< The detection the last recoil sample came from: one sample per detection.
     int64_t lastStepNs_ = 0;
 
     // Swing detection: times the error crossed zero by a clear margin, and the side it was last on.

@@ -190,6 +190,10 @@ public:
     /// not logcat shows them — release builds log errors only — so the player can export them.
     std::string sessionLog() const;
 
+    /// Adds a line to the session log the player can export (thread safe): for other parts of the
+    /// assist, such as the aim loop, to say what they decided.
+    void noteSessionLine(const char* line) { keepSessionLine(line); }
+
 private:
     void run();
     void applyConfidenceIfChanged(float& applied);

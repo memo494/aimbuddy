@@ -182,6 +182,11 @@
     <string name="s_centre">中心</string>
     <string name="s_strength">强度</string>
     <string name="s_recoil_control_scoped">瞄准镜后坐力控制</string>
+    <string name="s_recoil_auto_learn">自动学习后坐力</string>
+    <string name="s_recoil_auto_learn_subtitle">开火瞄准目标时，上面两个后坐力数值会自动调整。手动拖动滑块会设定新的起点。</string>
+    <string name="s_scope_mode">开镜方式</string>
+    <string name="s_scope_tap">点按</string>
+    <string name="s_scope_hold">按住</string>
     <string name="s_recoil_control">后坐力控制</string>
     <string name="s_reach">范围</string>
     <string name="s_prefer">选择目标</string>
