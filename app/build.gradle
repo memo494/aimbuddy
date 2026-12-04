@@ -14,11 +14,17 @@ def aimbuddyVersionCode = providers.gradleProperty('aimbuddy.versionCode').getOr
 apply from: 'static-icon.gradle'
 
 // Keep the public C headers in source control, but take the matching runtime from
-// the pinned AAR. Only its native library is used; the app calls the C API directly.
+// the pinned AARs. Only their native libraries are used; the app calls the C API directly.
+// litert-gpu carries the GPU accelerator (OpenCL/OpenGL), which libLiteRt.so loads by name
+// when a model is compiled for the GPU: without it the GPU step of the accelerator ladder
+// always failed and LiteRT fell back to the CPU. Both AARs must stay on the same version.
 configurations { tfliteRuntime }
 def liteRtVersion = '2.3.2'
 def tfliteRuntimeRoot = layout.buildDirectory.dir('tflite-runtime')
-dependencies { tfliteRuntime "com.google.ai.edge.litert:litert:${liteRtVersion}@aar" }
+dependencies {
+    tfliteRuntime "com.google.ai.edge.litert:litert:${liteRtVersion}@aar"
+    tfliteRuntime "com.google.ai.edge.litert:litert-gpu:${liteRtVersion}@aar"
+}
 def extractTFLiteRuntime = tasks.register('extractTFLiteRuntime') {
     inputs.property('liteRtVersion', liteRtVersion)
     outputs.dir(tfliteRuntimeRoot)
@@ -26,6 +32,7 @@ def extractTFLiteRuntime = tasks.register('extractTFLiteRuntime') {
         project.sync {
             from(configurations.tfliteRuntime.collect { zipTree(it) }) {
                 include 'jni/arm64-v8a/libLiteRt.so'
+                include 'jni/arm64-v8a/libLiteRtClGlAccelerator.so'
                 eachFile { path = path.replaceFirst(/^jni\//, 'lib/') }
             }
             into(tfliteRuntimeRoot)

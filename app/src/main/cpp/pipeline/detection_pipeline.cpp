@@ -197,8 +197,10 @@ GateMeasurement DetectionPipeline::chooseTfliteBackend(Processor processor) {
         if (!running_.load(std::memory_order_acquire)) return m;
         m.gpuMs = medianTfliteDetectMs(litertGpuDetector_.get(), probe);
         if (!running_.load(std::memory_order_acquire)) return m;
-        m.gpuReady = m.gpuMs > 0.0f;
-        if (m.gpuReady) {
+        // A GPU chosen in the settings means the GPU: LiteRT that fell back to its CPU step is not it.
+        const bool onAccelerator = litertGpuDetector_->accelerator() != LiteRtGpuDetector::Accelerator::kCpu;
+        m.gpuReady = m.gpuMs > 0.0f && (processor != Processor::kGpu || onAccelerator);
+        if (m.gpuMs > 0.0f) {
             // Parity on the same probe picture, raw outputs, like the NCNN GPU check.
             m.agreement = tfliteOutputsAgree(probe, &m.agreementError) ? 1 : 0;
         }
@@ -220,11 +222,21 @@ void DetectionPipeline::applyProcessor(Processor processor) {
     const char* reason = "";
     const char* backend = "";
     const char* gpuName = "";
+    std::string gpuDetail;
     if (tfliteDetector_ && tfliteDetector_->isLoaded()) {
         m = chooseTfliteBackend(processor);
         reason = tfliteVerdict_.reason;
         backend = activeTfliteDetector()->backendName();
-        gpuName = litertGpuDetector_ ? litertGpuDetector_->backendName() : "LiteRT not loaded";
+        if (!litertGpuDetector_) {
+            gpuName = "LiteRT not loaded";
+        } else if (litertGpuDetector_->gpuFailure().empty()) {
+            gpuName = litertGpuDetector_->backendName();
+        } else {
+            // Why the GPU step failed, so a phone that never reaches the GPU says why.
+            gpuDetail = std::string(litertGpuDetector_->backendName()) + "; GPU step failed: " +
+                        litertGpuDetector_->gpuFailure();
+            gpuName = gpuDetail.c_str();
+        }
     } else if (detector_.isLoaded()) {
         m = detector_.chooseBackend(processor, shouldStop);
         reason = detector_.lastVerdict().reason;
@@ -242,7 +254,7 @@ void DetectionPipeline::applyProcessor(Processor processor) {
         std::snprintf(agreement, sizeof(agreement), "answer %s (%.1f%%)", m.agreement == 1 ? "matches" : "differs",
                       100.0f * m.agreementError);
     }
-    char line[320];
+    char line[512];
     std::snprintf(line, sizeof(line), "Processor: %s -> %s, %s (CPU %.1f ms, GPU %.1f ms on %s, %s)",
                   processorName(processor), backend, reason, m.cpuMs, m.gpuMs, gpuName, agreement);
     keepSessionLine(line);

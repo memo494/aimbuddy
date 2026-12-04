@@ -58,8 +58,8 @@ bool LiteRtGpuDetector::fail(const std::string& message) {
 
 const char* LiteRtGpuDetector::backendName() const {
     switch (accelerator_) {
-        case Accelerator::kGpu: return "LiteRT GPU";
-        case Accelerator::kNpu: return "LiteRT NPU";
+        case Accelerator::kGpu: return partlyOnCpu_ ? "LiteRT GPU+CPU" : "LiteRT GPU";
+        case Accelerator::kNpu: return partlyOnCpu_ ? "LiteRT NPU+CPU" : "LiteRT NPU";
         case Accelerator::kCpu: return "LiteRT CPU";
     }
     return "LiteRT CPU";
@@ -98,9 +98,13 @@ bool LiteRtGpuDetector::load(const char* modelPath, const ModelProfile& profile)
         {kLiteRtHwAcceleratorCpu, Accelerator::kCpu},
     };
     std::string lastError = "no accelerator was tried";
+    gpuFailure_.clear();
     for (const Attempt& attempt : kAttempts) {
         if (!tryAccelerator(attempt.set, &compiled_)) {
             lastError = error_;
+            if (attempt.accelerator == Accelerator::kGpu) {
+                gpuFailure_ = error_;
+            }
             continue;
         }
         if (!prepareBuffers() || !warmUp()) {
@@ -117,9 +121,21 @@ bool LiteRtGpuDetector::load(const char* modelPath, const ModelProfile& profile)
                 LiteRtDestroyCompiledModel(compiled_);
                 compiled_ = nullptr;
             }
+            if (attempt.accelerator == Accelerator::kGpu) {
+                gpuFailure_ = lastError;
+            }
             continue;
         }
         accelerator_ = attempt.accelerator;
+        // A GPU or NPU compile can still leave nodes on the CPU (an op the accelerator lacks):
+        // say so in the backend's name, so the session log does not claim a pure GPU run.
+        partlyOnCpu_ = false;
+        if (accelerator_ != Accelerator::kCpu) {
+            bool fully = false;
+            if (LiteRtCompiledModelIsNonCpuFullyAccelerated(compiled_, &fully) == kLiteRtStatusOk) {
+                partlyOnCpu_ = !fully;
+            }
+        }
         break;
     }
     if (compiled_ == nullptr) {

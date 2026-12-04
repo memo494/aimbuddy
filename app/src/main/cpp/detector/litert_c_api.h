@@ -215,6 +215,9 @@ LiteRtStatus LiteRtRunCompiledModel(LiteRtCompiledModel compiled_model,
 LiteRtStatus LiteRtCompiledModelIsNonCpuFullyAccelerated(LiteRtCompiledModel compiled_model,
                                                          bool* non_cpu_fully_accelerated);
 void LiteRtDestroyCompiledModel(LiteRtCompiledModel compiled_model);
+// True when the whole graph runs on a GPU or NPU, with no node left on the CPU.
+LiteRtStatus LiteRtCompiledModelIsNonCpuFullyAccelerated(LiteRtCompiledModel compiled_model,
+                                                         bool* non_cpu_fully_accelerated);
 
 // Tensor buffers (litert_tensor_buffer.h).
 LiteRtStatus LiteRtCreateManagedTensorBufferFromRequirements(
