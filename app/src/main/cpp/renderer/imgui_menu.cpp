@@ -273,9 +273,21 @@ void drawPerformanceReadout(ImDrawList* list, const ImVec2& windowSize) {
     const aimbuddy::DetectionPipeline::Stats stats = aimbuddy::pipeline().stats();
     const bool firing = aimbuddy::aimLoop().stats().firing;   // the trigger bot's fire finger is down
     char text[64];
-    const bool gpu = std::strncmp(stats.backend, "GPU", 3) == 0;
-    const bool colour = std::strcmp(stats.backend, "Colour") == 0;
-    const char* backend = stats.backend[0] == '\0' ? "" : (colour ? "Colour" : (gpu ? "GPU" : "CPU"));
+    // The processor in a word: NCNN names its GPU "GPU (Vulkan)" and LiteRT "LiteRT GPU", "LiteRT GPU+CPU"
+    // or "LiteRT NPU", so the name is searched, not just its start (a LiteRT GPU used to read "CPU" here).
+    const char* name = stats.backend;
+    const char* backend = "CPU";
+    if (name[0] == '\0') {
+        backend = "";
+    } else if (std::strcmp(name, "Colour") == 0) {
+        backend = "Colour";
+    } else if (std::strstr(name, "GPU+CPU") != nullptr) {
+        backend = "GPU+CPU";
+    } else if (std::strstr(name, "GPU") != nullptr) {
+        backend = "GPU";
+    } else if (std::strstr(name, "NPU") != nullptr) {
+        backend = "NPU";
+    }
     if (stats.maxRatePerSecond > 0.0f) {
         std::snprintf(text, sizeof(text), "%.0f/s  %.0f ms  %s  max %.0f/s%s", stats.detectionsPerSecond,
                       stats.frameAgeMs, backend, stats.maxRatePerSecond, firing ? "  FIRING" : "");
