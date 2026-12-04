@@ -4,6 +4,7 @@
 #include <ncnn/gpu.h>
 
 #include <algorithm>
+#include <cmath>
 #include <chrono>
 #include <iterator>
 #include <vector>
@@ -375,20 +376,31 @@ bool YoloDetector::gpuAnswersLikeCpu(float* largestError) {
     }
     ncnn::Mat cpuOutput;
     ncnn::Mat gpuOutput;
+    gpuCheckFailure_ = "";
     if (!runOnce(cpuNet_, input, cpuOutput) || !runOnce(gpuNet_, input, gpuOutput)) {
         LOGW("The picture that checks the GPU against the CPU could not be run on both: the CPU is used");
+        gpuCheckFailure_ = "the GPU could not run the check picture";
         return false;
     }
     // The CPU's answer was held to this shape when the model was loaded (probeOutput); the GPU's has to match it.
     if (cpuOutput.empty() || gpuOutput.empty() || gpuOutput.c != 1 || gpuOutput.elempack != 1 ||
         gpuOutput.elemsize != sizeof(float) || gpuOutput.w != cpuOutput.w || gpuOutput.h != cpuOutput.h) {
         LOGW("The GPU's answer has another shape than the CPU's: the CPU is used");
+        gpuCheckFailure_ = "the GPU's answer has another shape";
         return false;
     }
     float error = 0.0f;
     const bool agree = outputsAgree(tensorData(cpuOutput), tensorData(gpuOutput), cpuOutput.w * cpuOutput.h, &error);
     LOGI("The GPU's answer %s the CPU's (largest difference %.1f%% of the range)", agree ? "matches" : "does not match",
          100.0f * error);
+    if (!agree) {
+        const float* values = tensorData(gpuOutput);
+        bool finite = true;
+        for (int i = 0; i < gpuOutput.w * gpuOutput.h && finite; ++i) {
+            finite = std::isfinite(values[i]);
+        }
+        gpuCheckFailure_ = finite ? "the GPU's numbers differ" : "the GPU's answer holds NaN or infinity (half precision overflow)";
+    }
     if (largestError != nullptr) {
         *largestError = error;
     }

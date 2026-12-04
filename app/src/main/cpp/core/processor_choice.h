@@ -46,9 +46,10 @@ struct GateVerdict {
 };
 
 /**
- * Chooses the processor. A chosen CPU or GPU is obeyed: the GPU is used whenever it is loaded, even
- * when it is slower or its answer differs from the CPU's (the reason says so, and the player can switch
- * back with one tap). Automatic uses the GPU only when it is loaded, gives the CPU's answer, and is
+ * Chooses the processor. A chosen CPU is obeyed. A chosen GPU is used whenever it runs and gives the
+ * CPU's answer, even when it is slower; a GPU whose answer is wrong is not used even when chosen, since
+ * the detector would then see nobody (on a Mali-G720 the NCNN Vulkan path returned an unusable answer),
+ * and the reason says so. Automatic uses the GPU only when it is loaded, gives the CPU's answer, and is
  * faster than `mustBeFasterBy` times the CPU's time.
  */
 inline GateVerdict decideBackend(Processor processor, const GateMeasurement& m, float mustBeFasterBy) {
@@ -60,7 +61,7 @@ inline GateVerdict decideBackend(Processor processor, const GateMeasurement& m, 
             return {false, "GPU chosen but it could not run the model; the CPU is used"};
         }
         if (m.agreement == 0) {
-            return {true, "GPU chosen; its answer differs from the CPU's, so detections may be wrong"};
+            return {false, "GPU chosen, but its answer is wrong on this phone; the CPU is used"};
         }
         return {true, "GPU chosen in the settings"};
     }

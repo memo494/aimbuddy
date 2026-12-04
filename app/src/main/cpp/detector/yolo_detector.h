@@ -74,6 +74,9 @@ public:
     /// The Vulkan device's name, for the session log.
     const char* gpuDeviceName() const;
 
+    /// Why the GPU's answer was refused at the last check, for the session log; empty when it matched.
+    const char* gpuCheckFailure() const { return gpuCheckFailure_; }
+
     /**
      * Times the backend not currently in use, end to end on a grey probe picture (preprocess +
      * network + decode -- the same quantity the pipeline's smoothed inference time measures), and,
@@ -147,6 +150,7 @@ private:
     bool gpuLoaded_ = false;
     bool gpuRejected_ = false;   ///< The GPU net failed to load or gave a wrong answer; not reloaded by Automatic.
     GateVerdict lastVerdict_;
+    const char* gpuCheckFailure_ = "";   ///< Why the last GPU check failed; empty when it matched.
     Backend backend_ = Backend::kCpu;
     int inputIndex_ = 0;
     int outputIndex_ = 0;

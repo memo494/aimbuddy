@@ -35,11 +35,12 @@ TEST(processor_auto_takes_the_gpu_only_when_clearly_faster_and_right) {
     CHECK(!decideBackend(Processor::kAuto, measured(-1.0f, 10.0f, 1), 0.8f).useGpu);
 }
 
-TEST(processor_chosen_gpu_is_used_even_when_slower_or_different) {
+TEST(processor_chosen_gpu_is_used_even_when_slower_but_not_when_wrong) {
     CHECK(decideBackend(Processor::kGpu, measured(-1.0f, 40.0f, 1), 0.8f).useGpu);
     CHECK(decideBackend(Processor::kGpu, measured(10.0f, 40.0f, 1), 0.8f).useGpu);
+    // A wrong answer would leave the detector blind: the CPU stays, and the reason says why.
     const GateVerdict differs = decideBackend(Processor::kGpu, measured(-1.0f, 40.0f, 0), 0.8f);
-    CHECK(differs.useGpu);
+    CHECK(!differs.useGpu);
     CHECK(differs.reason[0] != '\0');
     // A GPU that cannot run the model at all leaves the CPU in use, and says so.
     const GateVerdict missing = decideBackend(Processor::kGpu, measured(-1.0f, -1.0f, -1), 0.8f);

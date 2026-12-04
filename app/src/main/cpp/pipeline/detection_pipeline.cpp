@@ -241,7 +241,12 @@ void DetectionPipeline::applyProcessor(Processor processor) {
         m = detector_.chooseBackend(processor, shouldStop);
         reason = detector_.lastVerdict().reason;
         backend = detector_.backendName();
-        gpuName = detector_.gpuDeviceName();
+        if (detector_.gpuCheckFailure()[0] != '\0') {
+            gpuDetail = std::string(detector_.gpuDeviceName()) + "; " + detector_.gpuCheckFailure();
+            gpuName = gpuDetail.c_str();
+        } else {
+            gpuName = detector_.gpuDeviceName();
+        }
     } else {
         return;
     }
