@@ -363,7 +363,8 @@ void TouchServer::reportPlayerFingers(int64_t now) {
     player_.update(now, fingers, count, static_cast<float>(display_.width));
     playerWasDown_ = count > 0;
     const PlayerFingers::Activity& activity = player_.activity();
-    send(makePlayer(activity.fingersDown, static_cast<int>(activity.leftPxS), static_cast<int>(activity.rightPxS)));
+    send(makePlayer(activity.fingersDown, static_cast<int>(activity.leftPxS), static_cast<int>(activity.rightPxS),
+                    activity.fireHeld, activity.scopeHeld, activity.scopePresses));
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -492,6 +493,12 @@ bool TouchServer::handleRequest(const RequestPacket& packet) {
         case Request::kFireDown:
         case Request::kFireUp:
             handleFire(packet);
+            break;
+        case Request::kFireZone:
+            player_.setFireZone(bitsToFloat(packet.a), bitsToFloat(packet.b), static_cast<float>(packet.c));
+            break;
+        case Request::kScopeZone:
+            player_.setScopeZone(bitsToFloat(packet.a), bitsToFloat(packet.b), static_cast<float>(packet.c));
             break;
         case Request::kPing:
             break;   // arriving is the whole message: lastRequestNs_ was refreshed

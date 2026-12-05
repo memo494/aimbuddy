@@ -47,6 +47,7 @@ namespace std {
 
 extern "C" bool IsZoneEditorOpen();   // renderer/imgui_menu.cpp
 extern "C" bool IsFireEditorOpen();   // renderer/imgui_menu.cpp
+extern "C" bool IsExclusionEditorOpen();   // renderer/imgui_menu.cpp
 
 namespace {
 
@@ -119,8 +120,8 @@ aimbuddy::AimLoopConfig makeAimLoopConfig() {
     const float displayHeight = geometry.isValid() ? static_cast<float>(geometry.screenHeight) : 0.0f;
 
     aimbuddy::AimLoopConfig config;
-    // While the player moves the touch area or the fire button on screen, the assist stays out of the way.
-    config.enabled = settings.assistEnabled && !IsZoneEditorOpen() && !IsFireEditorOpen();
+    // While the player moves the touch area or the fire button on screen, or draws the exclusion zone, the assist stays out of the way.
+    config.enabled = settings.assistEnabled && !IsZoneEditorOpen() && !IsFireEditorOpen() && !IsExclusionEditorOpen();
     config.aim.zone = static_cast<aimbuddy::AimZone>(settings.aimZone);
     config.aim.strength = settings.aimStrength;
     config.aim.fovRadiusPx = settings.aimFovRadius;
@@ -128,6 +129,8 @@ aimbuddy::AimLoopConfig makeAimLoopConfig() {
     config.aim.afterLanding = static_cast<aimbuddy::AfterLanding>(settings.aimAfterLanding);
     config.aim.setSwitching(static_cast<aimbuddy::Switching>(settings.aimSwitching));
     config.aim.recoilControlPxS = settings.recoilControl;
+    config.aim.recoilControlScopedPxS = settings.recoilControlScoped;
+    config.aim.recoilAutoLearn = settings.recoilAutoLearn;
     const aimbuddy::TouchArea touchArea = settings.touchAreaOn(displayWidth, displayHeight);
     config.aim.anchorX = touchArea.centerX;
     config.aim.anchorY = touchArea.centerY;
@@ -144,6 +147,10 @@ aimbuddy::AimLoopConfig makeAimLoopConfig() {
     config.aim.triggerTapIntervalMs = settings.triggerTapIntervalMs;
     config.aim.fireX = settings.triggerFireX * displayWidth;
     config.aim.fireY = settings.triggerFireY * displayHeight;
+    config.scopeButtonSet = settings.scopeButtonSet;
+    config.scopeX = settings.scopeButtonX * displayWidth;
+    config.scopeY = settings.scopeButtonY * displayHeight;
+    config.scopeMode = settings.scopeMode;
 
     config.cameraGuess.gainX = settings.sceneGain;
     config.cameraGuess.gainY = settings.sceneGain;
@@ -192,6 +199,17 @@ void keepLearnedColour(bool found, const aimbuddy::ColourRange& range) {
 /// Keeps what the aim loop measured about the game's camera, for the hipfire state and the
 /// scoped one, so the next run starts close to right in both. A state that was never measured
 /// reports a confidence of zero and is left alone.
+/// Keeps the recoil rates the aim learned from the player's sprays, so the sliders show them and the next run starts there.
+void keepLearnedRecoil(float hipfirePxS, float scopedPxS) {
+    g_settingsStore.update([hipfirePxS, scopedPxS](Settings& current) {
+        if (!current.recoilAutoLearn) {
+            return;   // switched off since: the player's values stay
+        }
+        current.recoilControl = hipfirePxS;
+        current.recoilControlScoped = scopedPxS;
+    });
+}
+
 void keepLearnedCamera(const aimbuddy::CameraResponse& hipfire, float hipfireConfidence,
                        const aimbuddy::CameraResponse& scoped, float scopedConfidence) {
     Settings settings = g_settingsStore.get();
@@ -525,9 +543,13 @@ JNIEXPORT jboolean JNICALL Java_com_aimbuddy_NativeBridge_start(JNIEnv* /* env *
     });
     g_cameraMotion.clear();
     g_pipeline.setColourSink(keepLearnedColour);
+    // The processor is known before the thread starts, so it is not timed for Automatic first.
+    g_pipeline.setProcessor(settings.processor);
     g_pipeline.start();
     g_aimLoop.setConfigSource(makeAimLoopConfig);
     g_aimLoop.setLearnedSink(keepLearnedCamera);
+    g_aimLoop.setRecoilSink(keepLearnedRecoil);
+    g_aimLoop.setSessionNote([](const char* line) { g_pipeline.noteSessionLine(line); });
     g_aimLoop.start();
     return JNI_TRUE;
 }
@@ -637,6 +659,8 @@ Java_com_aimbuddy_NativeBridge_onFrame(JNIEnv* env, jclass /* clazz */, jobject 
     g_pipeline.setConfidenceThreshold(settings.confidence);
     g_pipeline.setIgnoreOwnCharacter(settings.ignoreOwnCharacter);
     g_pipeline.setIgnoreTeammates(settings.ignoreTeammates);
+    g_pipeline.setProcessor(settings.processor);
+    g_pipeline.setExclusionZone(settings.exclusionZoneEnabled, settings.exclusionZones);
     g_pipeline.setColourTarget(makeColourTarget(settings));
     // The region is copied before this call returns, so the buffer can be recycled right away.
     g_pipeline.capture().setZoneRadius(settings.detectionZoneRadius);

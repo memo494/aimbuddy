@@ -216,14 +216,24 @@ void TouchLink::aimUp() {
     sendLocked(makeRequest(Request::kAimUp));
 }
 
-void TouchLink::fireDown(float x, float y) {
+bool TouchLink::fireDown(float x, float y) {
     std::lock_guard<std::mutex> lock(mutex_);
-    sendLocked(makeAimRequest(Request::kFireDown, x, y));
+    return sendLocked(makeAimRequest(Request::kFireDown, x, y));
 }
 
-void TouchLink::fireUp() {
+bool TouchLink::fireUp() {
     std::lock_guard<std::mutex> lock(mutex_);
-    sendLocked(makeRequest(Request::kFireUp));
+    return sendLocked(makeRequest(Request::kFireUp));
+}
+
+void TouchLink::setFireZone(float x, float y, float radiusPx) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    sendLocked(makeRequest(Request::kFireZone, floatBits(x), floatBits(y), static_cast<int32_t>(radiusPx)));
+}
+
+void TouchLink::setScopeZone(float x, float y, float radiusPx) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    sendLocked(makeRequest(Request::kScopeZone, floatBits(x), floatBits(y), static_cast<int32_t>(radiusPx)));
 }
 
 void TouchLink::ping() {
@@ -264,6 +274,9 @@ void TouchLink::handleReport(const ReportPacket& report) {
         player_.activity.fingersDown = std::max(report.a, 0);
         player_.activity.leftPxS = static_cast<float>(std::max(report.b, 0));
         player_.activity.rightPxS = static_cast<float>(std::max(report.c, 0));
+        player_.activity.fireHeld = (report.state & kPlayerFireHeld) != 0;
+        player_.activity.scopeHeld = (report.state & kPlayerScopeHeld) != 0;
+        player_.activity.scopePresses = report.reason;
         player_.atNs = steadyNowNs();
     }
 }

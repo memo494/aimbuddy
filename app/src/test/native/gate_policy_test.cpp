@@ -95,15 +95,13 @@ TEST(gate_policy_severe_heat_suppresses_but_the_counter_survives) {
     CHECK(degradedTick(policy, 20));
 }
 
-TEST(gate_policy_cooldown_fires_once_a_minute_even_without_degradation) {
+TEST(gate_policy_a_healthy_backend_is_never_retimed) {
     GatePolicy policy;
     CHECK(!healthyTick(policy, 0));
-    for (int t = 5; t < 60; t += 5) {
+    // Ten minutes of healthy detection: no re-time, so no 1.5 s blackout, ever.
+    for (int t = 5; t <= 600; t += 5) {
         CHECK(!healthyTick(policy, t));
     }
-    // 60 s in, still healthy -- but the other backend may have got faster, so
-    // it is re-timed on a schedule.
-    CHECK(healthyTick(policy, 60));
 }
 
 TEST(gate_policy_no_second_retime_inside_the_cooldown) {

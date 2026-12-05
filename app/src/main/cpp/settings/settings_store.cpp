@@ -45,6 +45,9 @@ void visitFields(Settings_& s, Visitor&& visit) {
     visit("detectionZoneRadius", s.detectionZoneRadius);
     visit("ignoreOwnCharacter", s.ignoreOwnCharacter);
     visit("ignoreTeammates", s.ignoreTeammates);
+    visit("processor", s.processor);
+    visit("exclusionZoneEnabled", s.exclusionZoneEnabled);
+    visit("exclusionZones", s.exclusionZones);
     visit("detector", s.detector);
     visit("colourLearned", s.colourLearned);
     visit("colourHue", s.colourHue);
@@ -59,6 +62,12 @@ void visitFields(Settings_& s, Visitor&& visit) {
     visit("aimAfterLanding", s.aimAfterLanding);
     visit("aimSwitching", s.aimSwitching);
     visit("recoilControl", s.recoilControl);
+    visit("recoilControlScoped", s.recoilControlScoped);
+    visit("recoilAutoLearn", s.recoilAutoLearn);
+    visit("scopeButtonSet", s.scopeButtonSet);
+    visit("scopeButtonX", s.scopeButtonX);
+    visit("scopeButtonY", s.scopeButtonY);
+    visit("scopeMode", s.scopeMode);
     visit("triggerEnabled", s.triggerEnabled);
     visit("triggerMode", s.triggerMode);
     visit("triggerFireX", s.triggerFireX);
@@ -99,6 +108,7 @@ struct Writer {
     void operator()(const char* name, float value) const { *out << name << '=' << value << '\n'; }
     void operator()(const char* name, int value) const { *out << name << '=' << value << '\n'; }
     void operator()(const char* name, bool value) const { *out << name << '=' << (value ? 1 : 0) << '\n'; }
+    void operator()(const char* name, const std::string& value) const { *out << name << '=' << value << '\n'; }
 };
 
 /// Reads a number that starts `text`. False for text with no number in it, and for a value that is not finite:
@@ -152,6 +162,11 @@ struct Reader {
             }
         }
     }
+    void operator()(const char* name, std::string& field) const {
+        if (const std::string* text = find(name)) {
+            field = *text;
+        }
+    }
 };
 
 /// Sets the one field whose name matches, from text. Text that is not a number changes nothing.
@@ -173,6 +188,11 @@ struct Setter {
         int number = field ? 1 : 0;
         (*this)(fieldName, number);
         field = number != 0;
+    }
+    void operator()(const char* fieldName, std::string& field) const {
+        if (*name == fieldName) {
+            field = *value;
+        }
     }
 };
 
@@ -207,6 +227,7 @@ void Settings::clamp() {
     snapLineFrom = std::clamp(snapLineFrom, 0, 2);
     confidence = clampTo(confidence, 0.1f, 0.95f);
     detectionZoneRadius = clampTo(detectionZoneRadius, 100.0f, 650.0f);
+    processor = std::clamp(processor, 0, 2);
     detector = std::clamp(detector, 0, 1);
     colourHue = std::fmod(std::fmod(colourHue, 360.0f) + 360.0f, 360.0f);   // round the colour wheel, not clamped to its ends
     colourSaturation = clampTo(colourSaturation, 0.1f, 1.0f);
@@ -220,8 +241,12 @@ void Settings::clamp() {
     aimAfterLanding = std::clamp(aimAfterLanding, 0, 1);
     aimSwitching = std::clamp(aimSwitching, 0, 2);
     recoilControl = clampTo(recoilControl, 0.0f, 100.0f);
+    recoilControlScoped = clampTo(recoilControlScoped, 0.0f, 300.0f);
     triggerMode = std::clamp(triggerMode, 0, 2);
     triggerFireX = clampTo(triggerFireX, 0.05f, 0.95f);
+    scopeButtonX = clampTo(scopeButtonX, 0.05f, 0.95f);
+    scopeButtonY = clampTo(scopeButtonY, 0.05f, 0.95f);
+    scopeMode = std::clamp(scopeMode, 0, 1);
     triggerFireY = clampTo(triggerFireY, 0.05f, 0.95f);
     triggerHoldMs = clampTo(triggerHoldMs, 0.0f, 500.0f);
     triggerReleaseMs = clampTo(triggerReleaseMs, 0.0f, 500.0f);

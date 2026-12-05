@@ -4,6 +4,7 @@
 #include <ncnn/gpu.h>
 
 #include <algorithm>
+#include <cmath>
 #include <chrono>
 #include <iterator>
 #include <vector>
@@ -175,6 +176,7 @@ void YoloDetector::unload() {
     active_ = nullptr;
     loaded_ = false;
     gpuLoaded_ = false;
+    gpuRejected_ = false;
     backend_ = Backend::kCpu;
 }
 
@@ -235,42 +237,59 @@ float YoloDetector::medianDetectMs(ncnn::Net& net, const RoiFrame& probe,
     return times[times.size() / 2];
 }
 
+bool YoloDetector::ensureGpuNet() {
+    if (gpuLoaded_) {
+        return true;
+    }
+    // A GPU net that gave a wrong answer, or would not load, is not tried again for this model:
+    // loading it takes seconds with no detections, and the driver will not change mid-session.
+    if (gpuRejected_ || ncnn::get_gpu_count() <= 0 || ncnn::get_gpu_info().type() == kGpuTypeCpu) {
+        return false;
+    }
+    applyCommonOptions(gpuNet_.opt);
+    gpuNet_.opt.use_vulkan_compute = true;
+    gpuNet_.set_vulkan_device(ncnn::get_default_gpu_index());
+    gpuLoaded_ = loadNet(gpuNet_, paramPath_.c_str(), binPath_.c_str());
+    if (!gpuLoaded_) {
+        gpuNet_.clear();
+        gpuRejected_ = true;
+    }
+    return gpuLoaded_;
+}
+
+void YoloDetector::rejectGpuNet() {
+    gpuNet_.clear();
+    gpuLoaded_ = false;
+    gpuRejected_ = true;
+    if (backend_ == Backend::kVulkan) {
+        active_ = &cpuNet_;
+        backend_ = Backend::kCpu;
+    }
+}
+
+const char* YoloDetector::gpuDeviceName() const {
+    if (ncnn::get_gpu_count() <= 0) {
+        return "no Vulkan device";
+    }
+    return ncnn::get_gpu_info().device_name();
+}
+
 float YoloDetector::probeChallengerMs(const std::function<bool()>& shouldStop) {
     if (!loaded_) {
         return -1.0f;
     }
     const Backend challenger = backend_ == Backend::kCpu ? Backend::kVulkan : Backend::kCpu;
-    ncnn::Net* challengerNet = nullptr;
-    if (challenger == Backend::kVulkan) {
-        if (!gpuLoaded_) {
-            // The GPU net was cleared after a failed agreement check, or never
-            // loaded: loading it takes seconds, as at startup, and a stop leaves
-            // it loaded for the next re-time.
-            if (ncnn::get_gpu_count() <= 0 || ncnn::get_gpu_info().type() == kGpuTypeCpu) {
-                return -1.0f;
-            }
-            applyCommonOptions(gpuNet_.opt);
-            gpuNet_.opt.use_vulkan_compute = true;
-            gpuNet_.set_vulkan_device(ncnn::get_default_gpu_index());
-            gpuLoaded_ = loadNet(gpuNet_, paramPath_.c_str(), binPath_.c_str());
-            if (!gpuLoaded_) {
-                gpuNet_.clear();
-                return -1.0f;
-            }
-        }
-        challengerNet = &gpuNet_;
-    } else {
-        challengerNet = &cpuNet_;
+    if (challenger == Backend::kVulkan && !ensureGpuNet()) {
+        return -1.0f;
     }
-    const float challengerMs = medianDetectMs(*challengerNet, makeProbeFrame(), shouldStop);
+    ncnn::Net& challengerNet = challenger == Backend::kVulkan ? gpuNet_ : cpuNet_;
+    const float challengerMs = medianDetectMs(challengerNet, makeProbeFrame(), shouldStop);
     if (challengerMs <= 0.0f) {
         return -1.0f;
     }
-    if (challenger == Backend::kVulkan && !gpuAnswersLikeCpu()) {
-        // Fast and wrong is no use, as at startup: the net is cleared, so the
-        // next re-time pays a full reload for it.
-        gpuNet_.clear();
-        gpuLoaded_ = false;
+    if (challenger == Backend::kVulkan && !gpuAnswersLikeCpu(nullptr)) {
+        // Fast and wrong is no use, as at startup: the net is dropped for the session.
+        rejectGpuNet();
         return -1.0f;
     }
     return challengerMs;
@@ -292,57 +311,60 @@ bool YoloDetector::useBackend(Backend backend) {
     return true;
 }
 
-void YoloDetector::chooseBackend(const std::function<bool()>& shouldStop) {
+GateMeasurement YoloDetector::chooseBackend(Processor processor, const std::function<bool()>& shouldStop) {
+    GateMeasurement m;
     if (!loaded_) {
-        return;
+        return m;
     }
     // Bind this thread and ncnn's CPU workers to the fast cores; the little cores stay free for the game and system.
     ncnn::set_cpu_powersave(2);
     ncnn::set_kmp_blocktime(kSpinWaitMs);
 
-    // A stop leaves the CPU net that load() set up as the backend, and nothing will run on it anyway.
-    const float cpuMs = medianLatencyMs(cpuNet_, shouldStop);
-    if (shouldStop()) {
-        return;
+    if (processor == Processor::kCpu) {
+        // Nothing to time: the player chose the CPU.
+        useBackend(Backend::kCpu);
+        lastVerdict_ = decideBackend(processor, m, kGpuMustBeFasterBy);
+        return m;
     }
-    float gpuMs = -1.0f;
-    if (ncnn::get_gpu_count() > 0 && ncnn::get_gpu_info().type() != kGpuTypeCpu && !gpuLoaded_) {
-        applyCommonOptions(gpuNet_.opt);
-        gpuNet_.opt.use_vulkan_compute = true;
-        gpuNet_.set_vulkan_device(ncnn::get_default_gpu_index());
-        gpuLoaded_ = loadNet(gpuNet_, paramPath_.c_str(), binPath_.c_str());
-        if (!gpuLoaded_) {
-            gpuNet_.clear();
-        }
-    }
-    if (shouldStop()) {
-        return;
-    }
-    if (gpuLoaded_) {
-        gpuMs = medianLatencyMs(gpuNet_, shouldStop);
-        // A stop cuts the timing short, which is no failure: the GPU net, slow to load on some phones, stays loaded.
-        if (gpuMs < 0.0f && !shouldStop()) {
-            gpuNet_.clear();
-            gpuLoaded_ = false;
-        }
-    }
-    if (shouldStop()) {
-        return;
+    if (processor == Processor::kGpu) {
+        // A choice made in the settings is a fresh try, even after an earlier rejection.
+        gpuRejected_ = false;
     }
 
-    bool useGpu = gpuLoaded_ && cpuMs > 0.0f && gpuMs < cpuMs * kGpuMustBeFasterBy;
-    if (useGpu && !gpuAnswersLikeCpu()) {
-        // Fast and wrong is no use: the detector would see nobody, with nothing to say why.
-        useGpu = false;
-        gpuNet_.clear();
-        gpuLoaded_ = false;
+    // A stop leaves the CPU net that load() set up as the backend, and nothing will run on it anyway.
+    if (processor == Processor::kAuto) {
+        m.cpuMs = medianLatencyMs(cpuNet_, shouldStop);
+        if (shouldStop()) {
+            return m;
+        }
     }
-    useBackend(useGpu ? Backend::kVulkan : Backend::kCpu);
-    LOGI("Backend: %s (CPU %.1f ms with %d threads, GPU %.1f ms)", backendName(), cpuMs,
-         cpuNet_.opt.num_threads, gpuMs);
+    const bool gpuLoaded = ensureGpuNet();
+    if (shouldStop()) {
+        return m;
+    }
+    if (gpuLoaded) {
+        m.gpuMs = medianLatencyMs(gpuNet_, shouldStop);
+        if (shouldStop()) {
+            // A stop cuts the timing short, which is no failure: the GPU net, slow to load on some phones, stays loaded.
+            return m;
+        }
+        m.gpuReady = m.gpuMs > 0.0f;
+        if (m.gpuReady) {
+            m.agreement = gpuAnswersLikeCpu(&m.agreementError) ? 1 : 0;
+        }
+    }
+    lastVerdict_ = decideBackend(processor, m, kGpuMustBeFasterBy);
+    if (!lastVerdict_.useGpu && processor == Processor::kAuto && (m.agreement == 0 || (gpuLoaded && !m.gpuReady))) {
+        // Fast and wrong, or broken: the detector would see nobody, with nothing to say why.
+        rejectGpuNet();
+    }
+    useBackend(lastVerdict_.useGpu ? Backend::kVulkan : Backend::kCpu);
+    LOGI("Backend: %s (CPU %.1f ms with %d threads, GPU %.1f ms): %s", backendName(), m.cpuMs,
+         cpuNet_.opt.num_threads, m.gpuMs, lastVerdict_.reason);
+    return m;
 }
 
-bool YoloDetector::gpuAnswersLikeCpu() {
+bool YoloDetector::gpuAnswersLikeCpu(float* largestError) {
     ncnn::Mat input(inputSize_, inputSize_, 3);
     for (int channel = 0; channel < 3; ++channel) {
         float* plane = input.channel(channel);
@@ -354,20 +376,34 @@ bool YoloDetector::gpuAnswersLikeCpu() {
     }
     ncnn::Mat cpuOutput;
     ncnn::Mat gpuOutput;
+    gpuCheckFailure_ = "";
     if (!runOnce(cpuNet_, input, cpuOutput) || !runOnce(gpuNet_, input, gpuOutput)) {
         LOGW("The picture that checks the GPU against the CPU could not be run on both: the CPU is used");
+        gpuCheckFailure_ = "the GPU could not run the check picture";
         return false;
     }
     // The CPU's answer was held to this shape when the model was loaded (probeOutput); the GPU's has to match it.
     if (cpuOutput.empty() || gpuOutput.empty() || gpuOutput.c != 1 || gpuOutput.elempack != 1 ||
         gpuOutput.elemsize != sizeof(float) || gpuOutput.w != cpuOutput.w || gpuOutput.h != cpuOutput.h) {
         LOGW("The GPU's answer has another shape than the CPU's: the CPU is used");
+        gpuCheckFailure_ = "the GPU's answer has another shape";
         return false;
     }
     float error = 0.0f;
     const bool agree = outputsAgree(tensorData(cpuOutput), tensorData(gpuOutput), cpuOutput.w * cpuOutput.h, &error);
     LOGI("The GPU's answer %s the CPU's (largest difference %.1f%% of the range)", agree ? "matches" : "does not match",
          100.0f * error);
+    if (!agree) {
+        const float* values = tensorData(gpuOutput);
+        bool finite = true;
+        for (int i = 0; i < gpuOutput.w * gpuOutput.h && finite; ++i) {
+            finite = std::isfinite(values[i]);
+        }
+        gpuCheckFailure_ = finite ? "the GPU's numbers differ" : "the GPU's answer holds NaN or infinity (half precision overflow)";
+    }
+    if (largestError != nullptr) {
+        *largestError = error;
+    }
     return agree;
 }
 

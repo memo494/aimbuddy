@@ -160,8 +160,17 @@ Detector* DetectionPipeline::activeTfliteDetector() {
     return tfliteDetector_.get();
 }
 
-void DetectionPipeline::chooseTfliteBackend() {
+GateMeasurement DetectionPipeline::chooseTfliteBackend(Processor processor) {
     useLitertGpu_ = false;
+    GateMeasurement m;
+    if (processor == Processor::kCpu) {
+        tfliteVerdict_ = decideBackend(processor, m, kLiteRtMustBeFasterBy);
+        return m;
+    }
+    if (processor == Processor::kGpu && !litertGpuDetector_) {
+        // A choice made in the settings is a fresh try, even after a failed load.
+        litertGpuAttempted_ = false;
+    }
     if (!litertGpuAttempted_) {
         litertGpuAttempted_ = true;
         auto candidate = std::make_unique<LiteRtGpuDetector>();
@@ -177,34 +186,84 @@ void DetectionPipeline::chooseTfliteBackend() {
             LOGI("LiteRT detector unavailable (%s); TFLite CPU stays", candidate->error().c_str());
         }
     }
-    if (!litertGpuDetector_ || !litertGpuDetector_->isLoaded() || !tfliteDetector_ ||
-        !tfliteDetector_->isLoaded()) {
-        return;
-    }
-    if (litertGpuDetector_->inputSize() != tfliteDetector_->inputSize() ||
-        litertGpuDetector_->outputRows() != tfliteDetector_->outputRows() ||
-        litertGpuDetector_->outputCols() != tfliteDetector_->outputCols()) {
+    const bool ready = litertGpuDetector_ && litertGpuDetector_->isLoaded() && tfliteDetector_ &&
+                       tfliteDetector_->isLoaded() &&
+                       litertGpuDetector_->inputSize() == tfliteDetector_->inputSize() &&
+                       litertGpuDetector_->outputRows() == tfliteDetector_->outputRows() &&
+                       litertGpuDetector_->outputCols() == tfliteDetector_->outputCols();
+    if (ready) {
+        const RoiFrame probe = makeAgreementProbeFrame(tfliteDetector_->inputSize());
+        m.cpuMs = medianTfliteDetectMs(tfliteDetector_.get(), probe);
+        if (!running_.load(std::memory_order_acquire)) return m;
+        m.gpuMs = medianTfliteDetectMs(litertGpuDetector_.get(), probe);
+        if (!running_.load(std::memory_order_acquire)) return m;
+        // A GPU chosen in the settings means the GPU: LiteRT that fell back to its CPU step is not it.
+        const bool onAccelerator = litertGpuDetector_->accelerator() != LiteRtGpuDetector::Accelerator::kCpu;
+        m.gpuReady = m.gpuMs > 0.0f && (processor != Processor::kGpu || onAccelerator);
+        if (m.gpuMs > 0.0f) {
+            // Parity on the same probe picture, raw outputs, like the NCNN GPU check.
+            m.agreement = tfliteOutputsAgree(probe, &m.agreementError) ? 1 : 0;
+        }
+    } else if (litertGpuDetector_ && litertGpuDetector_->isLoaded()) {
         LOGI("LiteRT output shape differs from TFLite CPU; TFLite CPU stays");
+    }
+    tfliteVerdict_ = decideBackend(processor, m, kLiteRtMustBeFasterBy);
+    useLitertGpu_ = tfliteVerdict_.useGpu;
+    LOGI("LiteRT backend: %s (TFLite CPU %.1f ms, LiteRT %.1f ms): %s", useLitertGpu_ ? "LiteRT" : "TFLite CPU",
+         m.cpuMs, m.gpuMs, tfliteVerdict_.reason);
+    return m;
+}
+
+void DetectionPipeline::applyProcessor(Processor processor) {
+    appliedProcessor_ = processor;
+    gatePolicy_ = GatePolicy();   // a new baseline for the backend now in use
+    const auto shouldStop = [this] { return !running_.load(std::memory_order_acquire); };
+    GateMeasurement m;
+    const char* reason = "";
+    const char* backend = "";
+    const char* gpuName = "";
+    std::string gpuDetail;
+    if (tfliteDetector_ && tfliteDetector_->isLoaded()) {
+        m = chooseTfliteBackend(processor);
+        reason = tfliteVerdict_.reason;
+        backend = activeTfliteDetector()->backendName();
+        if (!litertGpuDetector_) {
+            gpuName = "LiteRT not loaded";
+        } else if (litertGpuDetector_->gpuFailure().empty()) {
+            gpuName = litertGpuDetector_->backendName();
+        } else {
+            // Why the GPU step failed, so a phone that never reaches the GPU says why.
+            gpuDetail = std::string(litertGpuDetector_->backendName()) + "; GPU step failed: " +
+                        litertGpuDetector_->gpuFailure();
+            gpuName = gpuDetail.c_str();
+        }
+    } else if (detector_.isLoaded()) {
+        m = detector_.chooseBackend(processor, shouldStop);
+        reason = detector_.lastVerdict().reason;
+        backend = detector_.backendName();
+        if (detector_.gpuCheckFailure()[0] != '\0') {
+            gpuDetail = std::string(detector_.gpuDeviceName()) + "; " + detector_.gpuCheckFailure();
+            gpuName = gpuDetail.c_str();
+        } else {
+            gpuName = detector_.gpuDeviceName();
+        }
+    } else {
         return;
     }
-    const RoiFrame probe = makeAgreementProbeFrame(tfliteDetector_->inputSize());
-    const float cpuMs = medianTfliteDetectMs(tfliteDetector_.get(), probe);
-    if (!running_.load(std::memory_order_acquire)) return;
-    const float litertMs = medianTfliteDetectMs(litertGpuDetector_.get(), probe);
-    if (!running_.load(std::memory_order_acquire)) return;
-    if (cpuMs <= 0.0f || litertMs <= 0.0f) {
-        LOGI("LiteRT timing failed; TFLite CPU stays");
+    if (shouldStop()) {
         return;
     }
-    // Parity on the same probe picture, raw outputs, like the NCNN GPU
-    // check: fast and wrong is no use.
-    float error = 0.0f;
-    const bool agree = tfliteOutputsAgree(probe, &error);
-    const bool useLitert = litertMs < cpuMs * kLiteRtMustBeFasterBy && agree;
-    LOGI("LiteRT backend: %s (TFLite CPU %.1f ms, %s %.1f ms, output %s, largest difference %.1f%% of the range)",
-         useLitert ? "LiteRT" : "TFLite CPU", cpuMs, litertGpuDetector_->backendName(), litertMs,
-         agree ? "matches" : "does not match", 100.0f * error);
-    useLitertGpu_ = useLitert;
+    backend_.store(backend, std::memory_order_relaxed);
+    char agreement[48] = "answer not checked";
+    if (m.agreement >= 0) {
+        std::snprintf(agreement, sizeof(agreement), "answer %s (%.1f%%)", m.agreement == 1 ? "matches" : "differs",
+                      100.0f * m.agreementError);
+    }
+    char line[512];
+    std::snprintf(line, sizeof(line), "Processor: %s -> %s, %s (CPU %.1f ms, GPU %.1f ms on %s, %s)",
+                  processorName(processor), backend, reason, m.cpuMs, m.gpuMs, gpuName, agreement);
+    keepSessionLine(line);
+    LOGI("%s", line);
 }
 
 float DetectionPipeline::medianTfliteDetectMs(Detector* detector, const RoiFrame& probe) {
@@ -237,7 +296,8 @@ bool DetectionPipeline::tfliteOutputsAgree(const RoiFrame& probe, float* error) 
 }
 
 void DetectionPipeline::maybeRetimeGate(int64_t nowNs) {
-    if (detectsByColour()) {
+    // A processor the player chose is kept: only Automatic is ever re-timed.
+    if (detectsByColour() || appliedProcessor_ != Processor::kAuto) {
         return;
     }
     const bool ncnn = detector_.isLoaded();
@@ -413,6 +473,7 @@ void DetectionPipeline::applyConfidenceIfChanged(float& applied) {
     // The detector floor is the locked-low score, so a confirmed target's faint box reaches the
     // tracker at all. The tracker still only lets such a box keep a confirmed target alive.
     detector_.setMinScore(config.lockedLowScore);
+    teammateMinScore_ = config.lowScore;
     if (tfliteDetector_) {
         tfliteDetector_->setMinScore(config.lockedLowScore);
     }
@@ -442,7 +503,9 @@ void DetectionPipeline::measureCameraMotion(const RoiFrame& frame) {
     // scope's dark ring and reticle (see scope_detect.h). The camera answers the finger
     // differently scoped, so the motion keeps a learned gain per state and switches on this.
     // It runs even when this frame is too soon after the last look to measure a slide from.
-    if (frame.captureTimeNs - lastScopeCheckNs_ >= kScopeCheckIntervalNs) {
+    // When the player has placed the scope button, their presses say it instead (aim_loop.cpp): the
+    // picture misses red dots and holo sights.
+    if (!cameraMotion_->scopeFromButton() && frame.captureTimeNs - lastScopeCheckNs_ >= kScopeCheckIntervalNs) {
         lastScopeCheckNs_ = frame.captureTimeNs;
         cameraMotion_->setScoped(looksScoped(frame.rgba.data(), frame.roi.side));
     }
@@ -733,12 +796,12 @@ void DetectionPipeline::recordStats(const DetectionBatch& batch, int64_t finishe
         const Stats snapshot = stats();
         // The line is kept for the session-log export whether or not logcat shows it: release
         // builds log errors only, so without the buffer there would be nothing to export.
-        char line[256];
+        char line[320];
         std::snprintf(line, sizeof(line),
-                      "Pipeline: %.1f detections/s, inference %.1f ms, frame age %.1f ms (copy %.1f ms, wait %.1f ms), %llu frames replaced, %s",
-                      snapshot.detectionsPerSecond, snapshot.inferenceMs, snapshot.frameAgeMs,
-                      snapshot.copyMs, snapshot.waitMs,
-                      static_cast<unsigned long long>(snapshot.replacedFrames), snapshot.backend);
+                      "Pipeline: %.1f detections/s, inference %.1f ms, teammate check %.1f ms, frame age %.1f ms (copy %.1f ms, wait %.1f ms), %llu frames replaced, %s",
+                      snapshot.detectionsPerSecond, snapshot.inferenceMs,
+                      teammateMs_.load(std::memory_order_relaxed), snapshot.frameAgeMs, snapshot.copyMs,
+                      snapshot.waitMs, static_cast<unsigned long long>(snapshot.replacedFrames), snapshot.backend);
         keepSessionLine(line);
         LOGI("%s", line);
         // The sensitivity the aim planned with over the same five seconds, as a range: a look
@@ -802,17 +865,19 @@ void DetectionPipeline::run() {
     // to wait for the timing to end: it takes seconds on a slow phone.
     if (detectsByColour()) {
         backend_.store("Colour", std::memory_order_relaxed);
-    } else if (tfliteDetector_ && tfliteDetector_->isLoaded()) {
-        chooseTfliteBackend();
-        backend_.store(activeTfliteDetector()->backendName(), std::memory_order_relaxed);
     } else {
-        detector_.chooseBackend([this] { return !running_.load(std::memory_order_acquire); });
-        backend_.store(detector_.backendName(), std::memory_order_relaxed);
+        applyProcessor(processorFrom(processor_.load(std::memory_order_relaxed)));
     }
 
     DetectionBatch batch;
     float appliedConfidence = -1.0f;
     while (running_.load(std::memory_order_acquire)) {
+        // The player switched processor in the menu: move the model before the next frame.
+        const Processor requested = processorFrom(processor_.load(std::memory_order_relaxed));
+        if (requested != appliedProcessor_ && !detectsByColour()) {
+            applyProcessor(requested);
+            continue;
+        }
         const int64_t waitStartNs = steadyNowNs();
         RoiFrame* frame = capture_.mailbox().waitForLatest(kFrameWait);
         if (frame == nullptr) {
@@ -856,7 +921,13 @@ void DetectionPipeline::run() {
         // endRead() below: it reads the frame's pixels, and endRead() gives the slot back to the
         // capture thread. Skipped when the screen size is not known yet: with no scale factor,
         // the boxes cannot be mapped onto the frame's pixels.
+        //
+        // Only boxes that can start or confirm a target are checked (score at least the tracker's
+        // low score). The weaker ones, down to the locked-low floor, can only keep an already
+        // confirmed target alive, and there are many of them: checking them all cost most of the
+        // check's time. A teammate whose strong boxes are left out never becomes a target.
         if (ignoreTeammates_.load(std::memory_order_relaxed) && detected) {
+            const int64_t teammateStartNs = steadyNowNs();
             const CaptureGeometry geometry = capture_.geometry();
             const float screenPerCapture = geometry.screenPerCapture();
             if (geometry.isValid() && screenPerCapture > 0.0f && frame->roi.side > 0) {
@@ -870,12 +941,16 @@ void DetectionPipeline::run() {
                         detection.height / screenPerCapture,
                     };
                     const bool isHead = profile_.roleOf(detection.classId) == ClassRole::kHead;
-                    if (!hasTeammateMarker(frame->rgba.data(), frame->roi.side, box, isHead)) {
+                    if (detection.score < teammateMinScore_ ||
+                        !hasTeammateMarker(frame->rgba.data(), frame->roi.side, box, isHead)) {
                         batch.detections[kept++] = detection;
                     }
                 }
                 batch.count = kept;
             }
+            const float teammateMs = static_cast<float>(steadyNowNs() - teammateStartNs) * 1e-6f;
+            teammateMs_.store(smooth(teammateMs_.load(std::memory_order_relaxed), teammateMs),
+                              std::memory_order_relaxed);
         }
         capture_.mailbox().endRead();  // the pixels are consumed; let the capture thread reuse the slot
         if (!detected) {
@@ -901,6 +976,26 @@ void DetectionPipeline::run() {
                     }
                 }
                 batch.count = kept;
+            }
+        }
+        // A place the player marked on the screen: detections whose box centre sits in it never
+        // reach the tracker. The boxes are already in screen pixels, so the rule behaves the
+        // same whether the detector looked at the whole screen or a scoped region of it.
+        // Skipped when the screen size is not known yet, as above, and while the player looks through a
+        // scope: the own character the zone is drawn over is not on the screen then, and the zone would
+        // only hide real enemies under the crosshair.
+        const bool scoped = cameraMotion_ != nullptr && cameraMotion_->isScoped();
+        if (exclusionZoneEnabled_.load(std::memory_order_relaxed) && !scoped) {
+            const CaptureGeometry geometry = capture_.geometry();
+            std::lock_guard<std::mutex> lock(exclusionMutex_);
+            if (geometry.isValid() && exclusionZoneCount_ > 0) {
+                int dropped = 0;
+                batch.count = filterExclusionZones(batch.detections, batch.count, exclusionZones_, exclusionZoneCount_,
+                                                   static_cast<float>(geometry.screenWidth),
+                                                   static_cast<float>(geometry.screenHeight), &dropped);
+                if (dropped > 0) {
+                    exclusionDropped_.fetch_add(static_cast<uint64_t>(dropped), std::memory_order_relaxed);
+                }
             }
         }
         tracker_.update(batch.detections, batch.count, batch.captureNs, &batch.scanned, arrivedNs);
@@ -941,6 +1036,48 @@ void DetectionPipeline::keepSessionLine(const char* line) {
     sessionLog_.push_back(line);
 }
 
+void DetectionPipeline::setExclusionZone(bool enabled, const std::string& zonesText) {
+    const bool wasEnabled = exclusionZoneEnabled_.exchange(enabled, std::memory_order_relaxed);
+    std::lock_guard<std::mutex> lock(exclusionMutex_);
+    if (zonesText == exclusionZonesText_) {
+        // Only the switch changed: say so, so a log shows when the zone was on.
+        if (wasEnabled != enabled && exclusionZoneCount_ > 0) {
+            keepSessionLine(enabled ? "Exclusion zone: on" : "Exclusion zone: off");
+        }
+        return;
+    }
+    exclusionZonesText_ = zonesText;
+    ExclusionZone zones[kMaxExclusionZones];
+    const int parsed = parseExclusionZones(zonesText.c_str(), zones, kMaxExclusionZones);
+    exclusionZoneCount_ = parsed;
+    for (int i = 0; i < parsed; ++i) {
+        exclusionZones_[i] = zones[i];
+    }
+    if (zonesText.empty() || parsed == 0) {
+        // Empty, or nothing usable in it: the zone is off either way.
+        keepSessionLine("Exclusion zone: none");
+        return;
+    }
+    // How many entries the text held, so a damaged one can be reported: entries are ';'-separated,
+    // and a trailing ';' leaves no entry after it. A zone the guard dropped counts here too.
+    int entries = 0;
+    for (size_t i = 0; i < zonesText.size(); ++i) {
+        if (zonesText[i] == ';') {
+            ++entries;
+        }
+    }
+    if (zonesText.back() != ';') {
+        ++entries;
+    }
+    if (parsed < entries) {
+        keepSessionLine("Exclusion zone: some entries were not usable and were left out");
+    }
+    char line[192];
+    std::snprintf(line, sizeof(line), "Exclusion zone: %s, %d zone%s", enabled ? "on" : "off", parsed,
+                  parsed == 1 ? "" : "s");
+    keepSessionLine(line);
+}
+
 std::string DetectionPipeline::sessionLog() const {
     const Stats snapshot = stats();
     std::string text = "AimBuddy session log\n";
@@ -956,6 +1093,15 @@ std::string DetectionPipeline::sessionLog() const {
                   static_cast<unsigned long long>(snapshot.lockLost),
                   static_cast<unsigned long long>(snapshot.lockReacquired), limit);
     text += header;
+    {
+        std::lock_guard<std::mutex> lock(exclusionMutex_);
+        char zone[192];
+        std::snprintf(zone, sizeof(zone), "exclusion zone: %s, %d zone%s, %llu boxes dropped\n",
+                      exclusionZoneEnabled_.load(std::memory_order_relaxed) ? "on" : "off", exclusionZoneCount_,
+                      exclusionZoneCount_ == 1 ? "" : "s",
+                      static_cast<unsigned long long>(exclusionDropped_.load(std::memory_order_relaxed)));
+        text += zone;
+    }
     std::lock_guard<std::mutex> lock(sessionLogMutex_);
     for (const std::string& line : sessionLog_) {
         text += line;

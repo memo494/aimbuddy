@@ -284,6 +284,16 @@ private fun DetectionGroup(settings: SettingsView, actions: SettingsActions) {
                 onSelect = { actions.set("detector", it.toString()) },
             )
         }
+        if (!byColour) {
+            row {
+                SegmentedRow(
+                    title = stringResource(R.string.s_processor),
+                    options = listOf(stringResource(R.string.s_automatic), "CPU", "GPU"),
+                    selected = settings.int("processor", 0).coerceIn(0, 2),
+                    onSelect = { actions.set("processor", it.toString()) },
+                )
+            }
+        }
         if (byColour) {
             row {
                 val tolerance = settings.float("colourTolerance", 14f)
@@ -329,6 +339,7 @@ private fun DetectionGroup(settings: SettingsView, actions: SettingsActions) {
         }
         toggleRow("ignoreOwnCharacter", R.string.s_ignore_own, true, settings, actions, subtitle = R.string.s_ignore_own_subtitle)
         toggleRow("ignoreTeammates", R.string.s_ignore_teammates, true, settings, actions, subtitle = R.string.s_ignore_teammates_subtitle)
+        toggleRow("exclusionZoneEnabled", R.string.s_exclusion_zone, false, settings, actions, subtitle = R.string.s_exclusion_zone_subtitle)
     }
 }
 
@@ -396,6 +407,25 @@ private fun AimGroup(settings: SettingsView, actions: SettingsActions) {
                 range = 0f..100f,
                 valueText = "${recoil.roundToInt()} px/s",
                 onValueChange = { actions.set("recoilControl", it.roundToInt().toString()) },
+            )
+        }
+        row {
+            val recoilScoped = settings.float("recoilControlScoped", 0f)
+            SliderRow(
+                title = stringResource(R.string.s_recoil_control_scoped),
+                value = recoilScoped,
+                range = 0f..300f,
+                valueText = "${recoilScoped.roundToInt()} px/s",
+                onValueChange = { actions.set("recoilControlScoped", it.roundToInt().toString()) },
+            )
+        }
+        toggleRow("recoilAutoLearn", R.string.s_recoil_auto_learn, true, settings, actions, subtitle = R.string.s_recoil_auto_learn_subtitle)
+        row {
+            SegmentedRow(
+                title = stringResource(R.string.s_scope_mode),
+                options = listOf(stringResource(R.string.s_scope_tap), stringResource(R.string.s_scope_hold)),
+                selected = settings.int("scopeMode", 0).coerceIn(0, 1),
+                onSelect = { actions.set("scopeMode", it.toString()) },
             )
         }
     }

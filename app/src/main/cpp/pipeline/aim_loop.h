@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "../core/aim_controller.h"
+#include "../core/scope_button.h"
 #include "../core/camera_motion.h"
 #include "../core/look_watch.h"
 #include "../core/model_profile.h"
@@ -29,6 +30,10 @@ struct AimLoopConfig {
     bool hasLearnedScoped = false;   ///< An earlier run measured the camera while scoped: the two fields below.
     CameraResponse learnedScoped;
     float learnedScopedConfidence = 0.0f;
+    bool scopeButtonSet = false;   ///< The player placed the game's scope button: their presses say when they are scoped.
+    float scopeX = 0.0f;           ///< Its centre, display pixels.
+    float scopeY = 0.0f;
+    int scopeMode = 0;             ///< ScopeButton::Mode: 0 tap to open and close, 1 hold.
 };
 
 /**
@@ -73,6 +78,12 @@ public:
 
     /// Sets where the measured camera response is reported. Call while stopped.
     void setLearnedSink(LearnedSink sink) { learnedSink_ = std::move(sink); }
+    /// Told the recoil rates (hipfire, scoped; px/s) whenever recoil learning changed one.
+    using RecoilSink = std::function<void(float hipfirePxS, float scopedPxS)>;
+    void setRecoilSink(RecoilSink sink) { recoilSink_ = std::move(sink); }
+    /// Where lines for the exportable session log go (scope, recoil and fire-finger events).
+    using SessionNote = std::function<void(const char* line)>;
+    void setSessionNote(SessionNote note) { sessionNote_ = std::move(note); }
 
     /// Tells the loop the display's size in pixels and rotation (0 to 3, as Android numbers them). Thread safe.
     void setDisplay(int width, int height, int rotation);
@@ -116,6 +127,11 @@ private:
     void sendOutput(const AimOutput& output);
     void keepHeartbeat(int64_t nowNs, int64_t maxSilenceNs);
     PlayerInput readPlayer(int64_t nowNs);
+    void reportLearnedRecoil(int64_t nowNs);
+    void liftFire(int64_t nowNs);
+    void repeatFireUp(int64_t nowNs);
+    void readScope(const touch::TouchLink::PlayerReport& report, int64_t nowNs);
+    void sendScopeZone(const Display& display);
     Display currentDisplay() const;
 #ifdef AIMBUDDY_DEBUG_HOOKS
     void recordTrace(int64_t nowNs);
@@ -127,6 +143,9 @@ private:
     CameraMotion* motion_;
     ConfigSource source_;
     LearnedSink learnedSink_;
+    RecoilSink recoilSink_;
+    SessionNote sessionNote_;
+    void note(const char* format, ...);
 
     AimController controller_;
     LookWatch lookWatch_;        ///< Tells from the helper's reports whether the player is steering the camera.
@@ -140,9 +159,24 @@ private:
     // State owned by the loop thread.
     int64_t lastConfigNs_ = 0;
     int64_t lastLearnedReportNs_ = 0;
+    int64_t lastRecoilReportNs_ = 0;
+    bool pendingRecoil_ = false;
+    float pendingRecoilHipfire_ = 0.0f;
+    float pendingRecoilScoped_ = 0.0f;
     int64_t lastEngageNs_ = 0;
     uint32_t configuredSession_ = 0;
     uint32_t configuredDisplayVersion_ = 0;
+    float configuredFireX_ = -1.0f;   ///< The fire button the helper was last told about, display pixels.
+    float configuredFireY_ = -1.0f;
+    float configuredScopeX_ = -1.0f;  ///< The scope button the helper was last told about (-1: none).
+    float configuredScopeY_ = -1.0f;
+    ScopeButton scopeButton_;
+    bool scopeFromButton_ = false;    ///< The loop is the one saying whether the player is scoped.
+    bool loggedScoped_ = false;
+    int64_t fireDownSinceNs_ = 0;      ///< When the fire finger went down (0: up).
+    int fireUpRepeats_ = 0;            ///< Lifts of the fire finger still to send again.
+    int64_t nextFireUpRepeatNs_ = 0;
+    bool loggedLostFireUp_ = false;
     bool wasActive_ = false;    ///< The assist was working on the previous step, so there is something to undo.
     bool wasMerging_ = false;
     int64_t mergingSinceNs_ = 0;           ///< When the helper took the touchscreen over.

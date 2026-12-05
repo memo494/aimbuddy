@@ -49,6 +49,10 @@ public:
     const ModelProfile& profile() const override { return profile_; }
     const char* backendName() const override;
     Accelerator accelerator() const { return accelerator_; }
+    /// Why the GPU step of the accelerator ladder failed at the last load; empty when it ran.
+    /// The usual reason on a build without the GPU accelerator library is that LiteRT could not
+    /// compile for the GPU at all.
+    const std::string& gpuFailure() const { return gpuFailure_; }
     const std::string& error() const { return error_; }
 
     /// Raw float output of the last run, for the pipeline's parity gate
@@ -93,6 +97,8 @@ private:
     DecodeSpec spec_;
     bool loaded_ = false;
     Accelerator accelerator_ = Accelerator::kCpu;
+    bool partlyOnCpu_ = false;   ///< The GPU/NPU compile left some nodes on the CPU.
+    std::string gpuFailure_;     ///< Why the GPU step failed at the last load; empty when it ran.
     std::string error_;
     std::atomic<float> minScore_{0.12f};
 };

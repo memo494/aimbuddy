@@ -12,6 +12,7 @@
 #include "../core/detection_batch.h"
 #include "../core/detection_decoder.h"
 #include "../core/model_profile.h"
+#include "../core/processor_choice.h"
 #include "detector.h"
 
 namespace aimbuddy {
@@ -53,14 +54,28 @@ public:
     bool isLoaded() const { return loaded_; }
 
     /**
-     * Times the model on the CPU and on the GPU and keeps the faster. Call it on the thread that
-     * will run detect(): it also pins that thread, and the CPU worker threads, to the fast cores.
+     * Picks the processor the model runs on. Call it on the thread that will run detect(): it also
+     * pins that thread, and the CPU worker threads, to the fast cores.
+     *
+     * Automatic times the model on the CPU and on the GPU and keeps the GPU only when it is clearly
+     * faster and gives the CPU's answer. A chosen CPU is used without timing anything; a chosen GPU is
+     * loaded, timed and checked for the log, and used whenever it runs at all. Returns what was measured;
+     * lastVerdict() says what was decided and why.
      *
      * The timing takes seconds on a slow phone, and whoever stops the assist waits for it, so
      * `shouldStop` is asked between its steps: once it says true the timing ends and the CPU stays
      * the backend. A step already under way (loading the network onto the GPU) is not cut short.
      */
-    void chooseBackend(const std::function<bool()>& shouldStop);
+    GateMeasurement chooseBackend(Processor processor, const std::function<bool()>& shouldStop);
+
+    /// What the last chooseBackend() decided, and why.
+    const GateVerdict& lastVerdict() const { return lastVerdict_; }
+
+    /// The Vulkan device's name, for the session log.
+    const char* gpuDeviceName() const;
+
+    /// Why the GPU's answer was refused at the last check, for the session log; empty when it matched.
+    const char* gpuCheckFailure() const { return gpuCheckFailure_; }
 
     /**
      * Times the backend not currently in use, end to end on a grey probe picture (preprocess +
@@ -109,7 +124,14 @@ private:
     bool probeOutput(ncnn::Net& net);
     float medianLatencyMs(ncnn::Net& net, const std::function<bool()>& shouldStop);
     /// Runs one picture through both networks and says whether the GPU gave the CPU's answer (see outputsAgree).
-    bool gpuAnswersLikeCpu();
+    /// The largest difference, as a share of the CPU's range, goes to `largestError` when given.
+    bool gpuAnswersLikeCpu(float* largestError);
+    /// Loads the model onto the GPU unless it is there already, there is no real GPU, or it was rejected
+    /// earlier for this model. False when there is no GPU net to run.
+    bool ensureGpuNet();
+    /// Drops the GPU net for the rest of this model's life (a wrong answer or a failed load), and falls
+    /// back to the CPU if it was in use. A GPU chosen in the settings tries again.
+    void rejectGpuNet();
     /// Detects targets in one captured region with the given network; detect() is this on the active net.
     bool detectOn(ncnn::Net& net, const RoiFrame& frame, DetectionBatch& batch);
     /// Times one network end to end on the probe picture (preprocess + network + decode): the
@@ -126,6 +148,9 @@ private:
 
     bool loaded_ = false;
     bool gpuLoaded_ = false;
+    bool gpuRejected_ = false;   ///< The GPU net failed to load or gave a wrong answer; not reloaded by Automatic.
+    GateVerdict lastVerdict_;
+    const char* gpuCheckFailure_ = "";   ///< Why the last GPU check failed; empty when it matched.
     Backend backend_ = Backend::kCpu;
     int inputIndex_ = 0;
     int outputIndex_ = 0;

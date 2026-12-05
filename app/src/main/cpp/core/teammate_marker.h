@@ -30,16 +30,34 @@ struct MarkerComponent {
     int height = 0;
 };
 
+/// Buffers the check reuses from frame to frame, one set per thread: the check runs for every detection
+/// of every frame, and allocating them each time was a measurable part of its cost. They only grow.
+struct MarkerScratch {
+    std::vector<uint8_t> colours;   ///< Per strip pixel, one bit per marker colour it matches.
+    std::vector<uint8_t> mask;
+    std::vector<int> labels;
+    std::vector<int> stack;
+    std::vector<uint8_t> brightMask;
+    std::vector<int> brightLabels;
+};
+
+inline MarkerScratch& markerScratch() {
+    thread_local MarkerScratch scratch;
+    return scratch;
+}
+
 /// Labels the set pixels of a mask (8-connected) and writes each patch's size and box, biggest first.
 /// `labels` must hold w * h ints; returns how many patches were written (at most `capacity`).
-/// The mask is read only; the labelling is done with an explicit stack, so no recursion.
+/// The mask is read only; the labelling is done with an explicit stack, so no recursion. The stack is
+/// `stackScratch` when given, so a caller that labels every frame does not allocate one each time.
 inline int labelMarkerComponents(const uint8_t* mask, int w, int h, int* labels, MarkerComponent* out,
-                                 int capacity) {
+                                 int capacity, std::vector<int>* stackScratch = nullptr) {
     const int size = w * h;
     for (int i = 0; i < size; ++i) {
         labels[i] = -1;
     }
-    std::vector<int> stack;
+    std::vector<int> ownStack;
+    std::vector<int>& stack = stackScratch != nullptr ? *stackScratch : ownStack;
     int count = 0;
     for (int start = 0; start < size; ++start) {
         if (mask[start] == 0 || labels[start] >= 0) {
@@ -106,7 +124,8 @@ inline int labelMarkerComponents(const uint8_t* mask, int w, int h, int* labels,
 
 /// The disc tests for one marker colour, run over the strip above a head.
 ///
-/// `isColour(r, g, b)` picks out the disc's colour. `brightAbsolute` picks the digit test:
+/// `colours` holds, for each strip pixel, a bit per marker colour it matches; `colourBit` picks out
+/// the disc's colour. `brightAbsolute` picks the digit test:
 /// green's digit is bright white on a dark green disc, so an absolute bar (mean brightness over
 /// 135) separates it; yellow, orange and blue discs are pale, nearly as bright as their digit,
 /// so the bar is relative — brighter than the disc's own box mean by 20. The pale discs also get
@@ -117,27 +136,23 @@ inline int labelMarkerComponents(const uint8_t* mask, int w, int h, int* labels,
 /// (centre at most 1.0 head-height above the head top), and its bright blob must be clearly
 /// brighter than the rest of the disc (luminance gap of at least `minGap`).
 /// The green call passes the original v4 parameters, so its outcome is unchanged.
-template <typename IsColour>
 inline bool checkMarkerColour(const uint8_t* rgba, int side, int stripLeft, int stripTop, int stripW,
-                              int stripH, float headY, float headH, IsColour isColour,
+                              int stripH, float headY, float headH, const uint8_t* colours, uint8_t colourBit,
                               bool brightAbsolute, float digitWidthMax, float digitHeightMax,
                               float digitHeightExtra, bool useGuards, float minGap) {
     const int stripSize = stripW * stripH;
-    std::vector<uint8_t> mask(static_cast<size_t>(stripSize), 0);
-    for (int y = 0; y < stripH; ++y) {
-        const uint8_t* row = rgba + (static_cast<size_t>(stripTop + y) * side + stripLeft) * 4;
-        for (int x = 0; x < stripW; ++x) {
-            const uint8_t* pixel = row + static_cast<size_t>(x) * 4;
-            mask[static_cast<size_t>(y) * stripW + x] =
-                isColour(static_cast<int>(pixel[0]), static_cast<int>(pixel[1]), static_cast<int>(pixel[2])) ? 1
-                                                                                                             : 0;
-        }
+    MarkerScratch& scratch = markerScratch();
+    std::vector<uint8_t>& mask = scratch.mask;
+    mask.resize(static_cast<size_t>(stripSize));
+    for (int i = 0; i < stripSize; ++i) {
+        mask[static_cast<size_t>(i)] = (colours[i] & colourBit) != 0 ? 1 : 0;
     }
-    std::vector<int> labels(static_cast<size_t>(stripSize), -1);
+    std::vector<int>& labels = scratch.labels;
+    labels.assign(static_cast<size_t>(stripSize), -1);
     constexpr int kMaxDiscs = 64;
     detail::MarkerComponent discs[kMaxDiscs];
-    const int discCount =
-        detail::labelMarkerComponents(mask.data(), stripW, stripH, labels.data(), discs, kMaxDiscs);
+    const int discCount = detail::labelMarkerComponents(mask.data(), stripW, stripH, labels.data(), discs, kMaxDiscs,
+                                                        &scratch.stack);
     const float minD = 0.18f * headH;
     const float maxD = 1.0f * headH;
     for (int di = 0; di < std::min(discCount, kMaxDiscs); ++di) {
@@ -184,7 +199,8 @@ inline bool checkMarkerColour(const uint8_t* rgba, int side, int stripLeft, int 
             }
             boxMean = sum / static_cast<float>(boxW * boxH);
         }
-        std::vector<uint8_t> brightMask(static_cast<size_t>(boxW) * boxH, 0);
+        std::vector<uint8_t>& brightMask = scratch.brightMask;
+        brightMask.assign(static_cast<size_t>(boxW) * boxH, 0);
         int brightTotal = 0;
         for (int y = 0; y < boxH; ++y) {
             const uint8_t* row = rgba + (static_cast<size_t>(stripTop + boxTop + y) * side + stripLeft + boxLeft) * 4;
@@ -203,11 +219,12 @@ inline bool checkMarkerColour(const uint8_t* rgba, int side, int stripLeft, int 
         if (brightTotal < 5) {
             continue;  // A disc with no digit in it is not a teammate marker.
         }
-        std::vector<int> brightLabels(static_cast<size_t>(boxW) * boxH, -1);
+        std::vector<int>& brightLabels = scratch.brightLabels;
+        brightLabels.assign(static_cast<size_t>(boxW) * boxH, -1);
         constexpr int kMaxBright = 16;
         detail::MarkerComponent bright[kMaxBright];
         const int brightCount = detail::labelMarkerComponents(brightMask.data(), boxW, boxH, brightLabels.data(),
-                                                              bright, kMaxBright);
+                                                              bright, kMaxBright, &scratch.stack);
         if (brightCount < 1) {
             continue;
         }
@@ -375,26 +392,72 @@ inline bool hasTeammateMarker(const uint8_t* rgba, int side, const TeammateMarke
     const auto isBlue = [](int r, int g, int b) {
         return b > 130 && (b - r) > 40 && (b - g) > 10;
     };
+    // One pass counts each colour's pixels in the strip. A disc needs at least 4 pixels of its
+    // colour, so a colour with fewer than 4 in the whole strip cannot have one, and its full check
+    // (a mask, a labelling, the disc tests) is skipped: the answer is the same, at a fraction of
+    // the cost, since most strips hold no pixel of most colours.
+    constexpr uint8_t kGreenBit = 1;
+    constexpr uint8_t kYellowBit = 2;
+    constexpr uint8_t kOrangeBit = 4;
+    constexpr uint8_t kBlueBit = 8;
+    std::vector<uint8_t>& colours = detail::markerScratch().colours;
+    colours.resize(static_cast<size_t>(stripW) * stripH);
+    int greenCount = 0;
+    int yellowCount = 0;
+    int orangeCount = 0;
+    int blueCount = 0;
+    for (int y = 0; y < stripH; ++y) {
+        const uint8_t* row = rgba + (static_cast<size_t>(stripTop + y) * side + stripLeft) * 4;
+        uint8_t* out = colours.data() + static_cast<size_t>(y) * stripW;
+        for (int x = 0; x < stripW; ++x) {
+            const int r = row[x * 4];
+            const int g = row[x * 4 + 1];
+            const int b = row[x * 4 + 2];
+            uint8_t bits = 0;
+            if (isGreen(r, g, b)) {
+                bits |= kGreenBit;
+                ++greenCount;
+            }
+            if (isYellow(r, g, b)) {
+                bits |= kYellowBit;
+                ++yellowCount;
+            }
+            if (isOrange(r, g, b)) {
+                bits |= kOrangeBit;
+                ++orangeCount;
+            }
+            if (isBlue(r, g, b)) {
+                bits |= kBlueBit;
+                ++blueCount;
+            }
+            out[x] = bits;
+        }
+    }
+    constexpr int kLeastDiscPixels = 4;
     // Green first, with the original v4 parameters — its outcome is unchanged.
-    if (detail::checkMarkerColour(rgba, side, stripLeft, stripTop, stripW, stripH, headY, headH, isGreen,
+    if (greenCount >= kLeastDiscPixels &&
+        detail::checkMarkerColour(rgba, side, stripLeft, stripTop, stripW, stripH, headY, headH, colours.data(), kGreenBit,
                                   /*brightAbsolute=*/true, /*digitWidthMax=*/0.75f,
                                   /*digitHeightMax=*/1.0f, /*digitHeightExtra=*/0.0f,
                                   /*useGuards=*/false, /*minGap=*/0.0f)) {
         return true;
     }
-    if (detail::checkMarkerColour(rgba, side, stripLeft, stripTop, stripW, stripH, headY, headH, isYellow,
+    if (yellowCount >= kLeastDiscPixels &&
+        detail::checkMarkerColour(rgba, side, stripLeft, stripTop, stripW, stripH, headY, headH, colours.data(), kYellowBit,
                                   /*brightAbsolute=*/false, /*digitWidthMax=*/1.0f,
                                   /*digitHeightMax=*/1.0f, /*digitHeightExtra=*/2.0f,
                                   /*useGuards=*/true, /*minGap=*/20.0f)) {
         return true;
     }
-    if (detail::checkMarkerColour(rgba, side, stripLeft, stripTop, stripW, stripH, headY, headH, isOrange,
+    if (orangeCount >= kLeastDiscPixels &&
+        detail::checkMarkerColour(rgba, side, stripLeft, stripTop, stripW, stripH, headY, headH, colours.data(), kOrangeBit,
                                   /*brightAbsolute=*/false, /*digitWidthMax=*/1.0f,
                                   /*digitHeightMax=*/1.0f, /*digitHeightExtra=*/2.0f,
                                   /*useGuards=*/true, /*minGap=*/20.0f)) {
         return true;
     }
-    if (detail::checkMarkerColour(rgba, side, stripLeft, stripTop, stripW, stripH, headY, headH, isBlue,
+    if (blueCount >= kLeastDiscPixels &&
+        detail::checkMarkerColour(rgba, side, stripLeft, stripTop, stripW, stripH, headY, headH, colours.data(), kBlueBit,
                                   /*brightAbsolute=*/false, /*digitWidthMax=*/1.0f,
                                   /*digitHeightMax=*/1.0f, /*digitHeightExtra=*/2.0f,
                                   /*useGuards=*/true, /*minGap=*/20.0f)) {

@@ -1,6 +1,7 @@
 #ifndef AIMBUDDY_CORE_CAMERA_MOTION_H
 #define AIMBUDDY_CORE_CAMERA_MOTION_H
 
+#include <atomic>
 #include <cstdint>
 #include <mutex>
 
@@ -66,6 +67,9 @@ public:
      * that has never learned anything uses the prior until it is measured.
      */
     void setScoped(bool scoped);
+    /// True while the player's scope button says when they are scoped, so the picture check stands aside.
+    void setScopeFromButton(bool fromButton) { scopeFromButton_.store(fromButton, std::memory_order_relaxed); }
+    bool scopeFromButton() const { return scopeFromButton_.load(std::memory_order_relaxed); }
     bool isScoped() const;
 
     /// What each state has learned so far, and how far each can be trusted (0 when a state has
@@ -147,6 +151,7 @@ private:
     static void seedState(State& state, const CameraResponse& earlier, float confidence, bool invertY);
 
     mutable std::mutex mutex_;
+    std::atomic<bool> scopeFromButton_{false};
     FingerLog fingers_;
     MeasuredMotion measured_;
 

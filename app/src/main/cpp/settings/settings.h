@@ -1,6 +1,8 @@
 #ifndef AIMBUDDY_SETTINGS_SETTINGS_H
 #define AIMBUDDY_SETTINGS_SETTINGS_H
 
+#include <string>
+
 namespace aimbuddy {
 
 /// Which route the app takes to the touchscreen. Automatic prefers Shizuku, then root.
@@ -41,6 +43,14 @@ struct Settings {
     float detectionZoneRadius = 200.0f;   ///< Pixels around the crosshair the detector looks at.
     bool ignoreOwnCharacter = true;       ///< Leave out detections where the player's own character stands (low centre of the screen). Only for models without an ignore class of their own; AimBuddy General already ignores the player itself.
     bool ignoreTeammates = true;          ///< Leave out detections with a teammate's green marker above their head (the number disc PUBG draws over a teammate). Read from the picture at run time, so it works for any model.
+    int processor = 0;                    ///< Where the detection model runs: 0 automatic (the faster of CPU and GPU), 1 the CPU, 2 the GPU. Can be switched while the assist runs.
+    // Detections whose box centre sits in a place the player marked on the screen are left out
+    // before they reach the tracker. Empty text = no zone = no change. The text is one zone per
+    // ';' entry, each "left,top,right,bottom" as fractions of the screen (0..1), so more zones
+    // fit later with no migration; a zone covering more than 80% of the screen is treated as
+    // unset, and that is written to the session log.
+    bool exclusionZoneEnabled = false;
+    std::string exclusionZones;
     int detector = 0;                     ///< What finds the targets: 0 the detection model, 1 a colour (experimental; needs no model). Read when the assist starts.
     bool colourLearned = false;           ///< A colour to look for has been learned, so the colour detector has something to find.
     float colourHue = 0.0f;               ///< The colour's hue in degrees, 0 to 360.
@@ -57,7 +67,16 @@ struct Settings {
     int aimPriority = 0;                  ///< Which target to prefer: 0 closest to the crosshair, 1 biggest, 2 most certain.
     int aimAfterLanding = 0;              ///< Once on a target: 0 keep following it, 1 one correction and then leave it to the player.
     int aimSwitching = 1;                 ///< How readily the lock moves to another target: 0 sticky, 1 balanced, 2 quick.
-    float recoilControl = 0.0f;           ///< Downward finger drag (px/s) while engaged, to counter the view's climb during fire. 0 off.
+    float recoilControl = 0.0f;           ///< Downward finger drag (px/s) while firing on a target, to counter the view's climb. 0 off.
+    float recoilControlScoped = 0.0f;     ///< The same while looking through a scope, where the climb is larger on screen. 0 off.
+    bool recoilAutoLearn = true;          ///< Learn the two recoil rates from the player's own sprays and keep them in the two fields above.
+    // --- Scope button ---
+    // Where the game's scope (ADS) button is. Once placed, a press on it says the player is scoped,
+    // for every sight; until then the scope is told from the picture, which misses red dots and holos.
+    bool scopeButtonSet = false;          ///< The player placed the scope button.
+    float scopeButtonX = 0.84f;           ///< Where it is, as a fraction of the display width...
+    float scopeButtonY = 0.55f;           ///< ...and height.
+    int scopeMode = 0;                    ///< 0: a tap opens the scope and the next closes it (PUBG's "Tap"). 1: scoped while held ("Hold").
 
     // --- Trigger bot (auto-fire) ---
     // A second extra finger that presses the game's fire button once the aim has stayed on a locked

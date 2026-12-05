@@ -1,3 +1,4 @@
+#include <cstdio>
 #include <algorithm>
 #include <cmath>
 #include <limits>
@@ -117,38 +118,60 @@ TEST(vertical_damping_releases_as_soon_as_the_correction_decelerates) {
     CHECK_NEAR(controller.telemetry().fingerY, yBeforeStop, 0.001f);
 }
 
-TEST(recoil_control_adds_a_downward_drag_while_engaged) {
-    // Same engagement run twice: once with recoil control off, once with it set. The target sits
-    // just below the crosshair, so without the drag the finger settles a little below its anchor;
-    // with the drag it keeps being pulled down past that, countering an upward climb during fire.
-    auto runEngagement = [](float recoilPxS) {
-        AimSettings settings = baseSettings();
-        settings.zone = AimZone::kCenter;
-        settings.anchorRadiusPx = 100000.0f;
-        settings.recoilControlPxS = recoilPxS;
-        CameraMotion motion;
-        motion.setPrior({1.5f, 1.5f, 0.05f, false}, false);
-        AimController controller(settings, &motion);
-        controller.setCrosshair(1200.0f, 525.0f);   // target centre (540) sits 15 px below
-        Tracker tracker;
-        const ModelProfile profile = ModelProfile::defaultsFor(1);
-        for (int i = 0; i < 6; ++i) {
-            Detection d;
-            d.x = 1170.0f;
-            d.y = 450.0f;
-            d.width = 60.0f;
-            d.height = 180.0f;
-            d.score = 0.9f;
-            tracker.update(&d, 1, i * 16 * kMs, nullptr);
-        }
-        for (int i = 0; i < 12; ++i) {
-            controller.step((100 + i * 16) * kMs, tracker, profile, PlayerInput());
-        }
-        return controller.telemetry().fingerY;
-    };
-    const float plain = runEngagement(0.0f);
-    const float withRecoil = runEngagement(400.0f);
+namespace {
+
+/// One engagement on a target 15 px below the crosshair; returns where the finger ended up (y).
+/// The target sits just below the crosshair, so without a drag the finger settles a little below its anchor.
+float recoilEngagement(float recoilPxS, float scopedRecoilPxS, bool firing, bool scoped) {
+    AimSettings settings = baseSettings();
+    settings.zone = AimZone::kCenter;
+    settings.anchorRadiusPx = 100000.0f;
+    settings.recoilControlPxS = recoilPxS;
+    settings.recoilControlScopedPxS = scopedRecoilPxS;
+    CameraMotion motion;
+    motion.setPrior({1.5f, 1.5f, 0.05f, false}, false);
+    motion.setScoped(scoped);
+    AimController controller(settings, &motion);
+    controller.setCrosshair(1200.0f, 525.0f);   // target centre (540) sits 15 px below
+    Tracker tracker;
+    const ModelProfile profile = ModelProfile::defaultsFor(1);
+    for (int i = 0; i < 6; ++i) {
+        Detection d;
+        d.x = 1170.0f;
+        d.y = 450.0f;
+        d.width = 60.0f;
+        d.height = 180.0f;
+        d.score = 0.9f;
+        tracker.update(&d, 1, i * 16 * kMs, nullptr);
+    }
+    PlayerInput player;
+    player.firing = firing;
+    for (int i = 0; i < 12; ++i) {
+        controller.step((100 + i * 16) * kMs, tracker, profile, player);
+    }
+    return controller.telemetry().fingerY;
+}
+
+}  // namespace
+
+TEST(recoil_control_adds_a_downward_drag_while_the_player_fires) {
+    const float plain = recoilEngagement(0.0f, 0.0f, true, false);
+    const float withRecoil = recoilEngagement(400.0f, 0.0f, true, false);
     CHECK(withRecoil > plain + 15.0f);   // the steady drag pulls the finger clearly further down
+}
+
+TEST(recoil_control_does_not_pull_while_the_player_only_watches_a_target) {
+    // Not firing: no climb to counter, so the drag must not pull the aim below the target.
+    const float plain = recoilEngagement(0.0f, 0.0f, false, false);
+    const float withRecoil = recoilEngagement(400.0f, 400.0f, false, false);
+    CHECK_NEAR(withRecoil, plain, 0.5f);
+}
+
+TEST(recoil_control_through_a_scope_uses_its_own_rate) {
+    const float plain = recoilEngagement(0.0f, 0.0f, true, true);
+    // Scoped: only the scoped rate counts, the hipfire one does not.
+    CHECK_NEAR(recoilEngagement(400.0f, 0.0f, true, true), plain, 0.5f);
+    CHECK(recoilEngagement(0.0f, 400.0f, true, true) > plain + 15.0f);
 }
 
 TEST(a_still_target_within_the_dynamic_deadzone_does_not_start_a_touch) {
@@ -1167,4 +1190,67 @@ TEST(trigger_tap_mode_taps_repeatedly_while_on_target) {
     const TriggerRig::Count count = rig.step(100, 176);   // 100 to 1500 ms: five taps
     CHECK(count.downs == 5);
     CHECK(count.ups == 5);
+}
+
+namespace {
+
+/// Sprays at a standing target, 1.5 s of fire then 0.5 s of rest, while the view climbs at `climbPxS` (screen
+/// px/s) during each spray. Returns how far below the crosshair the target sat, on average, in the second half
+/// of the last three sprays; `learnedOut` gets the hipfire recoil rate in use at the end.
+float sprayAtClimbingView(bool learn, float climbPxS, int sprays, float* learnedOut) {
+    AimSettings settings = baseSettings();
+    settings.anchorRadiusPx = 100000.0f;
+    settings.recoilAutoLearn = learn;
+    SimulatedGame::Truth truth;
+    const auto firing = [](float t) { return std::fmod(t, 2.0f) >= 0.2f && std::fmod(t, 2.0f) < 1.7f; };
+    truth.firingAt = firing;
+    truth.playerTurn = [climbPxS, firing](float t, float* x, float* y) {
+        *x = 0.0f;
+        *y = firing(t) ? climbPxS : 0.0f;   // the view climbs: the scene slides down the screen
+    };
+    SimulatedGame::Belief belief;
+    belief.learn = false;
+    SimulatedGame game(truth, settings, [](float, float* x, float* y) { *x = 1200.0f; *y = 540.0f; }, 7, belief);
+    const float seconds = 2.0f * static_cast<float>(sprays);
+    float errorSum = 0.0f;
+    int errorCount = 0;
+    game.run(seconds, [&](float t, float, float errorY) {
+        const float inSpray = std::fmod(t, 2.0f);
+        if (t >= seconds - 6.0f && inSpray >= 0.95f && inSpray < 1.7f) {
+            errorSum += errorY;
+            ++errorCount;
+        }
+    });
+    float hipfire = settings.recoilControlPxS;
+    float scoped = 0.0f;
+    game.controller().takeLearnedRecoil(&hipfire, &scoped);
+    *learnedOut = hipfire;
+    return errorSum / static_cast<float>(std::max(errorCount, 1));
+}
+
+}  // namespace
+
+TEST(recoil_learning_takes_out_the_error_a_steady_climb_leaves) {
+    float learned = 0.0f;
+    const float fixedError = sprayAtClimbingView(false, 90.0f, 15, &learned);
+    const float learnedError = sprayAtClimbingView(true, 90.0f, 15, &learned);
+    // The feedback alone leaves the target sitting below the crosshair while spraying.
+    CHECK(fixedError > 2.0f);
+    // Learning finds a pull near the climb (90 px/s on screen = 60 finger px/s at gain 1.5)...
+    CHECK(learned > 40.0f && learned < 90.0f);
+    // ...and the leftover shrinks.
+    CHECK(std::fabs(learnedError) < 0.6f * fixedError);
+}
+
+TEST(trigger_lifts_its_finger_and_stays_off_while_the_player_fires) {
+    TriggerRig rig;
+    CHECK(rig.step(100, 26).downs == 1);   // the bot is firing
+    PlayerInput player;
+    player.firing = true;                  // the player's own thumb lands on the fire button
+    const TriggerRig::Count whilePlayerFires = rig.step(308, 26, player);
+    CHECK(whilePlayerFires.ups == 1);      // the bot's finger lifts at once...
+    CHECK(whilePlayerFires.downs == 0);    // ...and does not press again while the player fires
+    CHECK(!rig.controller->isTriggerFiring());
+    // The player lets go: the bot may fire again after its hold time.
+    CHECK(rig.step(516, 26).downs == 1);
 }

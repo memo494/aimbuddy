@@ -54,6 +54,12 @@
         android:theme="@style/Theme.AimBuddy"
         android:hardwareAccelerated="true">
 
+        <!-- The LiteRT GPU accelerator runs the model through OpenCL where the phone has it. From
+             Android 12 an app may only open a vendor library it declares here; optional, so a phone
+             without OpenCL still installs the app and LiteRT falls back to OpenGL or the CPU. -->
+        <uses-native-library android:name="libOpenCL.so" android:required="false" />
+        <uses-native-library android:name="libOpenCL-pixel.so" android:required="false" />
+
         <activity
             android:name=".MainActivity"
             android:exported="true"

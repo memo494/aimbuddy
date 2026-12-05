@@ -15,10 +15,12 @@
 #include "../core/camera_motion.h"
 #include "../core/colour_blobs.h"
 #include "../core/detection_batch.h"
+#include "../core/exclusion_zone.h"
 #include "../core/frame_thinner.h"
 #include "../core/gate_policy.h"
 #include "../core/global_motion.h"
 #include "../core/model_profile.h"
+#include "../core/processor_choice.h"
 #include "../core/response_window.h"
 #include "../core/self_zone.h"
 #include "../core/tracker.h"
@@ -138,6 +140,18 @@ public:
     /// and the marker check covers both.
     void setIgnoreTeammates(bool on) { ignoreTeammates_.store(on, std::memory_order_relaxed); }
 
+    /// The player's processor setting (0 Automatic, 1 CPU, 2 GPU; see Processor). Thread safe. A change
+    /// while running is taken up on the pipeline thread before the next frame: the model moves to the
+    /// chosen processor (loading it onto the GPU takes a second or two with no detections), and a line
+    /// saying what was chosen and why goes to the session log.
+    void setProcessor(int value) { processor_.store(value, std::memory_order_relaxed); }
+    /// The player's exclusion zone: detections whose box centre sits in a place the player marked
+    /// on the screen are left out before they reach the tracker. Thread safe; the text is only
+    /// re-read when it changes, so calling it every frame costs one string comparison. A zone
+    /// covering more than 80% of the screen is treated as unset, and the change is written to the
+    /// session log.
+    void setExclusionZone(bool enabled, const std::string& zonesText);
+
     /// The most detections a second to run, for when the phone is getting hot. Zero or less lifts the limit. Thread safe.
     /// The camera is looked at no more often than that either.
     void setMaxRate(float perSecond) {
@@ -176,6 +190,10 @@ public:
     /// not logcat shows them — release builds log errors only — so the player can export them.
     std::string sessionLog() const;
 
+    /// Adds a line to the session log the player can export (thread safe): for other parts of the
+    /// assist, such as the aim loop, to say what they decided.
+    void noteSessionLine(const char* line) { keepSessionLine(line); }
+
 private:
     void run();
     void applyConfidenceIfChanged(float& applied);
@@ -187,7 +205,10 @@ private:
     /// detector on a probe picture and picks the winner by the same rule as
     /// the NCNN backend choice: only if clearly faster and giving the same
     /// answer. Runs on the pipeline thread, like YoloDetector::chooseBackend.
-    void chooseTfliteBackend();
+    GateMeasurement chooseTfliteBackend(Processor processor);
+    /// Puts the model on the processor the player chose (or the one Automatic picks) and writes a
+    /// session-log line saying which and why. Pipeline thread only.
+    void applyProcessor(Processor processor);
     /// The TFLite detector in use: the LiteRT GPU one when the gate picked
     /// it, else the CPU one.
     Detector* activeTfliteDetector();
@@ -260,10 +281,25 @@ private:
     std::atomic<float> confidence_{0.5f};
     std::atomic<bool> ignoreOwnCharacter_{true};
     std::atomic<bool> ignoreTeammates_{true};
+    std::atomic<int> processor_{0};        ///< The player's processor setting, as set; see setProcessor().
+    Processor appliedProcessor_ = Processor::kAuto;   ///< The setting the backend was last chosen for. Pipeline thread only.
+    GateVerdict tfliteVerdict_;            ///< What the last TFLite backend choice decided, and why. Pipeline thread only.
+    std::atomic<bool> exclusionZoneEnabled_{false};
+    /// The marked places, as parsed from the settings text. Guarded by exclusionMutex_: the UI
+    /// thread writes them when the settings change, the pipeline thread reads them once a frame.
+    /// Mutable so the session log, which is built from a const method, can read them too.
+    mutable std::mutex exclusionMutex_;
+    mutable ExclusionZone exclusionZones_[kMaxExclusionZones];
+    mutable int exclusionZoneCount_ = 0;
+    mutable std::string exclusionZonesText_;
+    std::atomic<uint64_t> exclusionDropped_{0};   ///< Boxes the zone has dropped since the run started.
     /// The loaded model has no ignore class, so detections where the player's own character
     /// stands are left out before they reach the tracker. Set when the profile changes, while
     /// stopped; read on the pipeline thread.
     bool suppressOwnCharacter_ = false;
+    /// Detections below this score are not checked for a teammate's marker: the tracker's low score,
+    /// set with the confidence. Pipeline thread only.
+    float teammateMinScore_ = 0.0f;
 #ifdef AIMBUDDY_DEBUG_HOOKS
     struct SyntheticScene {
         int64_t sceneNs = 0;
@@ -299,6 +335,7 @@ private:
     std::atomic<float> frameAgeMs_{0.0f};
     std::atomic<float> copyMs_{0.0f};
     std::atomic<float> waitMs_{0.0f};
+    std::atomic<float> teammateMs_{0.0f};  ///< Time the teammate-marker check took on a frame, smoothed.
     std::atomic<float> lastWaitMs_{0.0f};  ///< The last wait for the newest frame, milliseconds.
     std::atomic<float> detectionsPerSecond_{0.0f};
     std::atomic<const char*> backend_{""};
