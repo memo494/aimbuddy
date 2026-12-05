@@ -804,6 +804,16 @@ void DetectionPipeline::recordStats(const DetectionBatch& batch, int64_t finishe
                       snapshot.waitMs, static_cast<unsigned long long>(snapshot.replacedFrames), snapshot.backend);
         keepSessionLine(line);
         LOGI("%s", line);
+        // The frame clock the capture decided on, once per session (or when it changes):
+        // the player reads this from the exported session log, where logcat is not available.
+        const FrameClock::Source clockSource = capture_.frameClockSource();
+        if (clockSource != FrameClock::Source::Unknown && clockSource != loggedSessionClockSource_) {
+            loggedSessionClockSource_ = clockSource;
+            char clockLine[48];
+            std::snprintf(clockLine, sizeof(clockLine), "FrameClock: %s",
+                          clockSource == FrameClock::Source::Monotonic ? "CLOCK_MONOTONIC" : "CLOCK_BOOTTIME");
+            keepSessionLine(clockLine);
+        }
         // The sensitivity the aim planned with over the same five seconds, as a range: a look
         // through a scope is often shorter than the interval and would be missed by one reading.
         char cameraLine[160];
