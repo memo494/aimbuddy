@@ -65,6 +65,32 @@ public:
     /// Forgets everything learned.
     void reset();
 
+    /**
+     * Forgets the gathered statistics fast, keeping only `factor` of them: a gain step makes
+     * what was learned before it wrong, and the old sums would hold the fit back for seconds
+     * while new samples trickle in. The sample count restarts, so the step detector stays
+     * silent until the estimate has rebuilt, and the finger moves and measured slides are
+     * untouched — only the fit is forgotten. A factor of 0 forgets everything; a small factor
+     * keeps a damped echo of the old fit, so a false alarm costs a worse estimate rather than
+     * an empty one.
+     */
+    void forgetFast(double factor);
+
+    /**
+     * True when consecutive informative samples have stopped fitting the gain in use, all in
+     * the same direction, with the finger moving both ways while they did: the signature of a
+     * gain step (a scope the picture detector missed, a sensitivity change, a stored gain that
+     * was wrong). A player turning the camera can make one sample misfit, and a turn that
+     * reverses flips the direction — and a turn's error flips with the finger's own direction
+     * even before the turn reverses, so a run that only ever saw the finger move one way could
+     * still be a turn. A single sample never counts, samples that disagree with each other do
+     * not add up, and a sample that fits ends the run. Only armed once the estimator has
+     * learned (at least four samples since the last reset): a state with nothing learned has
+     * nothing to contradict, and its first estimate is left to arrive the usual way.
+     * This is a pure signal — what forgetting means for the aim is the caller's policy.
+     */
+    bool stepSuspected() const;
+
     /// How many measurements have taught something since the last reset.
     int sampleCount() const { return samples_; }
 
@@ -102,6 +128,16 @@ private:
     /// Fades what was gathered, then adds one pair of slide and finger rates (or of changes in them) of the given weight.
     static void accumulate(Statistics& statistics, double slideX, double slideY, const FingerRates& fingerX, const FingerRates& fingerY, double weight);
 
+    /// Scales every sum of a fit down by `factor`, keeping its shape: a damped echo of what was learned.
+    static void scale(Statistics& statistics, double factor);
+
+    /// Judges one informative sample against the gain the straight fit reports, and counts it
+    /// towards a step when it misfits in the same direction as the samples before it. Called
+    /// before the sample is accumulated, so it is judged against what was learned so far.
+    /// `before` is the sample before this one, and `follows` says whether the two are close
+    /// enough in time for the changes fit to compare them.
+    void noteSampleMisfit(const Rates& sample, const Rates& before, bool follows, double seconds);
+
     /// What one fit says.
     Estimate fit(const Statistics& statistics) const;
 
@@ -110,6 +146,7 @@ private:
     Statistics changes_;    ///< How each slide differs from the one before against how the finger travel differs.
     Rates previous_;
     int samples_ = 0;
+    int misfitStreak_ = 0;  ///< Consecutive informative samples misfitting in one direction: + for a higher implied gain, - for a lower one.
 };
 
 }  // namespace aimbuddy

@@ -57,6 +57,16 @@ public:
     /// 0 to 1: how far response() can be trusted.
     float confidence() const;
 
+    /// How many times a gain step has been declared and forgotten, over both states: a step
+    /// the picture detector missed (a red-dot sight, a sensitivity change) is caught from the
+    /// estimator's own misfit and the old statistics forgotten, so the gain can re-learn.
+    uint64_t gainStepResets() const;
+
+    /// When the last gain step was declared, in nanoseconds on the steady clock, or 0 when none
+    /// has been: the step event, for the tracker side — a gain that is about to move makes the
+    /// ego-motion subtraction wrong until it settles, so whoever reads this can allow for it.
+    int64_t lastGainStepNs() const;
+
     /// True once the camera has been measured in this run or seeded from an earlier one.
     bool hasLearned() const;
 
@@ -145,6 +155,14 @@ private:
         bool hasLearned = false;      ///< True once this state was measured or seeded in this run.
         float confidence = 0.0f;      ///< 0 to 1: how far this state's response can be trusted.
         int64_t lastEstimateNs = 0;   ///< When this state's estimate was last looked at.
+        int64_t lastStepNs = 0;       ///< When this state's statistics were last forgotten for a gain step, or 0.
+        uint64_t stepResets = 0;      ///< How many gain steps have been declared in this state.
+        bool relearningAfterStep = false;   ///< True while the estimator rebuilds after a step reset.
+        // RETUNE E5: the confidence the state held just before a step reset. While the
+        // estimator rebuilds, confidence is held at this value (see adopt) instead of being
+        // pulled down: the pull-down throttles the travel cap at the reversal just after the
+        // reset, exactly when the aim needs the most travel.
+        float confidenceBeforeStep = 0.0f;
     };
 
     /// Starts one state from figures learned in an earlier run. The caller must hold mutex_.
@@ -158,6 +176,7 @@ private:
     CameraResponse prior_;
     State states_[2];   ///< 0 hipfire, 1 scoped.
     int active_ = 0;    ///< Which state's response is in use.
+    int64_t lastGainStepNs_ = 0;   ///< When the last gain step was declared, in either state, or 0.
     bool learn_ = true;
 };
 
