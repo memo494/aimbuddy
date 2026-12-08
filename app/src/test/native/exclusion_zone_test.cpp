@@ -46,7 +46,7 @@ int dropInZone(std::vector<Detection>* detections) {
     const int count = parseZone(kZoneText, zones);
     int dropped = 0;
     const int kept = filterExclusionZones(detections->data(), static_cast<int>(detections->size()), zones, count,
-                                          kScreenW, kScreenH, &dropped);
+                                          kScreenW, kScreenH, ModelProfile::defaultsFor(1), &dropped);
     detections->resize(static_cast<size_t>(kept));
     return dropped;
 }
@@ -163,45 +163,117 @@ TEST(exclusion_format_round_trip) {
 TEST(exclusion_centre_inside_is_in) {
     ExclusionZone zones[kMaxExclusionZones];
     const int count = parseZone(kZoneText, zones);
-    CHECK(isInExclusionZone(boxAt(0.50f, 0.75f, 60.0f, 180.0f), zones, count, kScreenW, kScreenH));
-    CHECK(isInExclusionZone(boxAt(0.41f, 0.66f, 30.0f, 30.0f), zones, count, kScreenW, kScreenH));
-    CHECK(isInExclusionZone(boxAt(0.59f, 0.84f, 30.0f, 30.0f), zones, count, kScreenW, kScreenH));
+    CHECK(isInExclusionZone(boxAt(0.50f, 0.75f, 60.0f, 180.0f), ClassRole::kBody, zones, count, kScreenW, kScreenH));
+    CHECK(isInExclusionZone(boxAt(0.41f, 0.66f, 30.0f, 30.0f), ClassRole::kBody, zones, count, kScreenW, kScreenH));
+    CHECK(isInExclusionZone(boxAt(0.59f, 0.84f, 30.0f, 30.0f), ClassRole::kBody, zones, count, kScreenW, kScreenH));
 }
 
 TEST(exclusion_centre_outside_is_out) {
     ExclusionZone zones[kMaxExclusionZones];
     const int count = parseZone(kZoneText, zones);
-    CHECK(!isInExclusionZone(boxAt(0.20f, 0.75f, 60.0f, 180.0f), zones, count, kScreenW, kScreenH));
-    CHECK(!isInExclusionZone(boxAt(0.80f, 0.75f, 60.0f, 180.0f), zones, count, kScreenW, kScreenH));
-    CHECK(!isInExclusionZone(boxAt(0.50f, 0.30f, 60.0f, 180.0f), zones, count, kScreenW, kScreenH));
-    CHECK(!isInExclusionZone(boxAt(0.50f, 0.90f, 60.0f, 180.0f), zones, count, kScreenW, kScreenH));
+    CHECK(!isInExclusionZone(boxAt(0.20f, 0.75f, 60.0f, 180.0f), ClassRole::kBody, zones, count, kScreenW, kScreenH));
+    CHECK(!isInExclusionZone(boxAt(0.80f, 0.75f, 60.0f, 180.0f), ClassRole::kBody, zones, count, kScreenW, kScreenH));
+    CHECK(!isInExclusionZone(boxAt(0.50f, 0.30f, 60.0f, 180.0f), ClassRole::kBody, zones, count, kScreenW, kScreenH));
+    CHECK(!isInExclusionZone(boxAt(0.50f, 0.90f, 60.0f, 180.0f), ClassRole::kBody, zones, count, kScreenW, kScreenH));
     // Where a centred enemy's box centre lands: above this low zone, so it still aims.
-    CHECK(!isInExclusionZone(boxAt(0.50f, 0.57f, 60.0f, 180.0f), zones, count, kScreenW, kScreenH));
+    CHECK(!isInExclusionZone(boxAt(0.50f, 0.57f, 60.0f, 180.0f), ClassRole::kBody, zones, count, kScreenW, kScreenH));
 }
 
 TEST(exclusion_centre_on_the_edge_is_out) {
     // The zone's edges are not inside it: a target brushing the edge still aims.
     ExclusionZone zones[kMaxExclusionZones];
     const int count = parseZone(kZoneText, zones);
-    CHECK(!isInExclusionZone(boxAt(0.40f, 0.75f, 30.0f, 30.0f), zones, count, kScreenW, kScreenH));
-    CHECK(!isInExclusionZone(boxAt(0.60f, 0.75f, 30.0f, 30.0f), zones, count, kScreenW, kScreenH));
-    CHECK(!isInExclusionZone(boxAt(0.50f, 0.65f, 30.0f, 30.0f), zones, count, kScreenW, kScreenH));
-    CHECK(!isInExclusionZone(boxAt(0.50f, 0.85f, 30.0f, 30.0f), zones, count, kScreenW, kScreenH));
+    CHECK(!isInExclusionZone(boxAt(0.40f, 0.75f, 30.0f, 30.0f), ClassRole::kBody, zones, count, kScreenW, kScreenH));
+    CHECK(!isInExclusionZone(boxAt(0.60f, 0.75f, 30.0f, 30.0f), ClassRole::kBody, zones, count, kScreenW, kScreenH));
+    CHECK(!isInExclusionZone(boxAt(0.50f, 0.65f, 30.0f, 30.0f), ClassRole::kBody, zones, count, kScreenW, kScreenH));
+    CHECK(!isInExclusionZone(boxAt(0.50f, 0.85f, 30.0f, 30.0f), ClassRole::kBody, zones, count, kScreenW, kScreenH));
 }
 
 TEST(exclusion_box_overlapping_the_zone_is_kept_when_its_centre_is_out) {
-    // Only the centre decides: a wide box reaching into the zone still aims.
+    // Only the centre decides for a body: a wide box reaching into the zone still aims.
+    // (A head hanging over the zone's top edge is the exception; see below.)
     ExclusionZone zones[kMaxExclusionZones];
     const int count = parseZone(kZoneText, zones);
-    CHECK(!isInExclusionZone(boxAt(0.30f, 0.75f, 400.0f, 180.0f), zones, count, kScreenW, kScreenH));
+    CHECK(!isInExclusionZone(boxAt(0.30f, 0.75f, 400.0f, 180.0f), ClassRole::kBody, zones, count, kScreenW, kScreenH));
+}
+
+/// The zone the user drew on the phone: x 0.32-0.66, top at y 0.57, down to the bottom of the
+/// screen — around their own character, whose head sits just above its top edge.
+constexpr char kUserZoneText[] = "0.32,0.57,0.66,1.00";
+
+/// A head box at the given centre fractions, class 1 (a head in defaultsFor(2)).
+Detection headAt(float centreXF, float centreYF, float width, float height) {
+    Detection d = boxAt(centreXF, centreYF, width, height);
+    d.classId = 1;
+    return d;
+}
+
+TEST(exclusion_head_hanging_over_the_zone_top_is_dropped) {
+    // The phone report: weak 25%/26% boxes on the player's own head and shoulders, their
+    // centres just above the zone's top edge (~y 0.57), so the centre rule missed them and
+    // the aim locked onto the player. A head whose bottom edge ends within the reach above
+    // the top edge is dropped too.
+    ExclusionZone zones[kMaxExclusionZones];
+    const int count = parseZone(kUserZoneText, zones);
+    // Bottom 577.5 px, 38 px (3.5% of the height) above the top edge at 615.6 px.
+    CHECK(isInExclusionZone(headAt(0.45f, 0.50f, 70.0f, 75.0f), ClassRole::kHead, zones, count, kScreenW,
+                            kScreenH));
+    // Bottom 561 px, 54 px (5.0%) above the edge.
+    CHECK(isInExclusionZone(headAt(0.45f, 0.485f, 70.0f, 75.0f), ClassRole::kHead, zones, count, kScreenW,
+                            kScreenH));
+    // A head far above the edge is not the player's: it still aims.
+    CHECK(!isInExclusionZone(headAt(0.45f, 0.40f, 70.0f, 75.0f), ClassRole::kHead, zones, count, kScreenW,
+                             kScreenH));
+}
+
+TEST(exclusion_body_hanging_over_the_zone_top_still_aims) {
+    // The head rule is heads only: a body in the same place is a real enemy standing where the
+    // player stands, and the aim locks onto bodies.
+    ExclusionZone zones[kMaxExclusionZones];
+    const int count = parseZone(kUserZoneText, zones);
+    CHECK(!isInExclusionZone(boxAt(0.45f, 0.50f, 70.0f, 75.0f), ClassRole::kBody, zones, count, kScreenW,
+                             kScreenH));
+}
+
+TEST(exclusion_centred_enemy_is_not_dropped_by_the_head_rule) {
+    // A real enemy the aim has centred on, against the user's zone (top 0.57): its box centre
+    // sits 72 px below the crosshair, just above the top edge, and its bottom far below it —
+    // so neither the centre rule nor the head rule touches its body, and the lock holds.
+    ExclusionZone zones[kMaxExclusionZones];
+    const int count = parseZone(kUserZoneText, zones);
+    const ModelProfile profile = ModelProfile::defaultsFor(2);
+    Detection enemy = boxAt(0.50f, (540.0f + 72.0f) / kScreenH, 120.0f, 220.0f);
+    CHECK(!isInExclusionZone(enemy, profile.roleOf(enemy.classId), zones, count, kScreenW, kScreenH));
+    // The same enemy's head is dropped by the head rule — by design: the aim point then falls
+    // back to the body's own estimate instead of the measured head, and the lock itself, which
+    // is on the body, is untouched.
+    Detection enemyHead = headAt(0.50f, 0.485f, 60.0f, 65.0f);
+    CHECK(isInExclusionZone(enemyHead, profile.roleOf(enemyHead.classId), zones, count, kScreenW, kScreenH));
+}
+
+TEST(exclusion_filter_drops_the_hanging_head_and_keeps_the_centred_enemy) {
+    // The whole filter on one batch, as the pipeline runs it: the player's head above the zone
+    // top goes, the centred enemy's body stays, and a head far above the zone stays too.
+    ExclusionZone zones[kMaxExclusionZones];
+    const int count = parseZone(kUserZoneText, zones);
+    const ModelProfile profile = ModelProfile::defaultsFor(2);
+    Detection detections[3] = {headAt(0.45f, 0.50f, 70.0f, 75.0f),
+                               boxAt(0.50f, (540.0f + 72.0f) / kScreenH, 120.0f, 220.0f),
+                               headAt(0.45f, 0.40f, 70.0f, 75.0f)};
+    int dropped = -1;
+    const int kept = filterExclusionZones(detections, 3, zones, count, kScreenW, kScreenH, profile, &dropped);
+    CHECK(kept == 2);
+    CHECK(dropped == 1);
+    CHECK_NEAR(detections[0].x + 0.5f * detections[0].width, 0.50f * kScreenW, 1.0f);
+    CHECK_NEAR(detections[1].x + 0.5f * detections[1].width, 0.45f * kScreenW, 1.0f);
 }
 
 TEST(exclusion_nothing_without_zones_or_a_screen) {
     ExclusionZone zones[kMaxExclusionZones];
     const int count = parseZone(kZoneText, zones);
-    CHECK(!isInExclusionZone(boxAt(0.50f, 0.75f, 30.0f, 30.0f), zones, 0, kScreenW, kScreenH));
-    CHECK(!isInExclusionZone(boxAt(0.50f, 0.75f, 30.0f, 30.0f), nullptr, 0, kScreenW, kScreenH));
-    CHECK(!isInExclusionZone(boxAt(0.50f, 0.75f, 30.0f, 30.0f), zones, count, 0.0f, 0.0f));
+    CHECK(!isInExclusionZone(boxAt(0.50f, 0.75f, 30.0f, 30.0f), ClassRole::kBody, zones, 0, kScreenW, kScreenH));
+    CHECK(!isInExclusionZone(boxAt(0.50f, 0.75f, 30.0f, 30.0f), ClassRole::kBody, nullptr, 0, kScreenW, kScreenH));
+    CHECK(!isInExclusionZone(boxAt(0.50f, 0.75f, 30.0f, 30.0f), ClassRole::kBody, zones, count, 0.0f, 0.0f));
 }
 
 TEST(exclusion_filter_drops_only_the_boxes_inside) {
@@ -210,7 +282,8 @@ TEST(exclusion_filter_drops_only_the_boxes_inside) {
     Detection detections[4] = {boxAt(0.50f, 0.75f, 60.0f, 180.0f), boxAt(0.20f, 0.30f, 60.0f, 180.0f),
                                boxAt(0.55f, 0.80f, 30.0f, 30.0f), boxAt(0.80f, 0.20f, 60.0f, 180.0f)};
     int dropped = -1;
-    const int kept = filterExclusionZones(detections, 4, zones, count, kScreenW, kScreenH, &dropped);
+    const int kept = filterExclusionZones(detections, 4, zones, count, kScreenW, kScreenH,
+                                          ModelProfile::defaultsFor(1), &dropped);
     CHECK(kept == 2);
     CHECK(dropped == 2);
     CHECK_NEAR(detections[0].x + 0.5f * detections[0].width, 0.20f * kScreenW, 1.0f);
@@ -220,7 +293,8 @@ TEST(exclusion_filter_drops_only_the_boxes_inside) {
 TEST(exclusion_filter_keeps_everything_when_no_zone_is_set) {
     Detection detections[2] = {boxAt(0.50f, 0.75f, 60.0f, 180.0f), boxAt(0.20f, 0.30f, 60.0f, 180.0f)};
     int dropped = -1;
-    CHECK(filterExclusionZones(detections, 2, nullptr, 0, kScreenW, kScreenH, &dropped) == 2);
+    CHECK(filterExclusionZones(detections, 2, nullptr, 0, kScreenW, kScreenH, ModelProfile::defaultsFor(1),
+                               &dropped) == 2);
     CHECK(dropped == 0);
 }
 
@@ -316,7 +390,7 @@ TEST(exclusion_zone_over_the_crosshair_eats_a_centred_enemy) {
         const int count = parseExclusionZones("0.40,0.50,0.60,0.70", zones, kMaxExclusionZones);
         int dropped = 0;
         const int kept = filterExclusionZones(detections->data(), static_cast<int>(detections->size()), zones, count,
-                                              kScreenW, kScreenH, &dropped);
+                                              kScreenW, kScreenH, ModelProfile::defaultsFor(1), &dropped);
         detections->resize(static_cast<size_t>(kept));
     };
     SimulatedGame game(truth, baseSettings(), stationary(300.0f, -150.0f), 1);

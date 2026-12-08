@@ -1037,7 +1037,7 @@ void DetectionPipeline::run() {
                 int dropped = 0;
                 batch.count = filterExclusionZones(batch.detections, batch.count, exclusionZones_, exclusionZoneCount_,
                                                    static_cast<float>(geometry.screenWidth),
-                                                   static_cast<float>(geometry.screenHeight), &dropped);
+                                                   static_cast<float>(geometry.screenHeight), profile_, &dropped);
                 if (dropped > 0) {
                     exclusionDropped_.fetch_add(static_cast<uint64_t>(dropped), std::memory_order_relaxed);
                 }
