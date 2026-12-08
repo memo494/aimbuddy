@@ -71,15 +71,19 @@ public:
     bool hasLearned() const;
 
     /**
-     * Says whether the player is looking through a scope. Switching states is immediate: each
-     * state keeps the response it learned, so scoping in again starts from the scoped gain the
-     * last scope-in taught instead of re-learning from the hipfire one. Switching to a state
-     * that has never learned anything uses the prior until it is measured.
+     * Says whether the player is looking through a scope, from the picture probe: the dark ring
+     * of a magnified scope. Switching states is immediate: each state keeps the response it
+     * learned, so scoping in again starts from the scoped gain the last scope-in taught instead
+     * of re-learning from the hipfire one. Switching to a state that has never learned anything
+     * uses the prior until it is measured.
      */
     void setScoped(bool scoped);
-    /// True while the player's scope button says when they are scoped, so the picture check stands aside.
-    void setScopeFromButton(bool fromButton) { scopeFromButton_.store(fromButton, std::memory_order_relaxed); }
-    bool scopeFromButton() const { return scopeFromButton_.load(std::memory_order_relaxed); }
+    /// The same, from the player's presses on the game's scope button — the sights the picture
+    /// never recognises (red dots and holo sights). The two sources are ORed: the button can
+    /// only add scoped, never take it away. A placed button used to switch the picture check
+    /// off entirely, so a player who placed it and never tapped it kept the hipfire gain — and
+    /// the hipfire recoil rate — through a scope, because nothing ever said they were scoped.
+    void setScopedByButton(bool scoped);
     bool isScoped() const;
 
     /// What each state has learned so far, and how far each can be trusted (0 when a state has
@@ -169,13 +173,14 @@ private:
     static void seedState(State& state, const CameraResponse& earlier, float confidence, bool invertY);
 
     mutable std::mutex mutex_;
-    std::atomic<bool> scopeFromButton_{false};
     FingerLog fingers_;
     MeasuredMotion measured_;
 
     CameraResponse prior_;
     State states_[2];   ///< 0 hipfire, 1 scoped.
     int active_ = 0;    ///< Which state's response is in use.
+    bool scopedByProbe_ = false;    ///< The picture probe says the player is scoped.
+    bool scopedByButton_ = false;   ///< The scope button says the player is scoped.
     int64_t lastGainStepNs_ = 0;   ///< When the last gain step was declared, in either state, or 0.
     bool learn_ = true;
 };
