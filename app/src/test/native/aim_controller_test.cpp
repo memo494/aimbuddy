@@ -465,6 +465,39 @@ TEST(aim_ignores_targets_outside_the_field_of_view) {
     CHECK(!controller.isTouching());
 }
 
+TEST(aim_reaches_further_while_scoped) {
+    AimSettings settings = baseSettings();
+    settings.fovRadiusPx = 150.0f;
+    CameraMotion motion;
+    AimController controller(settings, &motion);
+    controller.setCrosshair(1200.0f, 540.0f);
+    Tracker tracker;
+    const ModelProfile profile = ModelProfile::defaultsFor(1);
+    for (int i = 0; i < 6; ++i) {
+        Detection d;
+        d.x = 1400.0f;   // aim point ~260 px from the crosshair: past the 150 px hipfire reach...
+        d.y = 400.0f;
+        d.width = 60.0f;
+        d.height = 180.0f;
+        d.score = 0.9f;
+        tracker.update(&d, 1, i * 16 * kMs, nullptr);
+    }
+    CHECK(controller.step(100 * kMs, tracker, profile, PlayerInput()).action == AimAction::kNone);
+    CHECK(!controller.isTouching());
+    // ...but inside the doubled scoped reach, so scoping in picks the same target up.
+    motion.setScoped(true);
+    CHECK(controller.step(120 * kMs, tracker, profile, PlayerInput()).action != AimAction::kNone);
+    CHECK(controller.isTouching());
+    // Scoping back out drops it again: the reach is the hipfire one once more. The step after
+    // the release only lifts the finger; the one after that finds nothing in reach.
+    motion.setScoped(false);
+    controller.release();
+    CHECK(controller.step(140 * kMs, tracker, profile, PlayerInput()).action == AimAction::kTouchUp);
+    CHECK(!controller.isTouching());
+    CHECK(controller.step(160 * kMs, tracker, profile, PlayerInput()).action == AimAction::kNone);
+    CHECK(!controller.isTouching());
+}
+
 TEST(aim_keeps_its_target_when_a_rival_is_only_slightly_closer) {
     CameraMotion motion;
     AimController controller(baseSettings(), &motion);
@@ -1253,4 +1286,41 @@ TEST(trigger_lifts_its_finger_and_stays_off_while_the_player_fires) {
     CHECK(!rig.controller->isTriggerFiring());
     // The player lets go: the bot may fire again after its hold time.
     CHECK(rig.step(516, 26).downs == 1);
+}
+
+TEST(a_scoped_finger_may_take_bigger_vertical_steps_than_a_hipfire_one) {
+    // The same enormous vertical error, once hipfire and once scoped: scoping in lifts the
+    // per-step Y cap from 6 px to 12 px, so the first vertical move is bigger, and still
+    // bounded by the doubled cap.
+    auto firstVerticalMove = [](bool scoped) {
+        AimSettings settings = baseSettings();
+        settings.fovRadiusPx = 20000.0f;    // let the fixture acquire its deliberately enormous target
+        settings.anchorRadiusPx = 100000.0f;  // isolate delta limiting from the normal touch-area re-centre
+        CameraMotion motion;
+        motion.setPrior({1.5f, 1.5f, 0.05f, false}, false);
+        motion.setScoped(scoped);
+        AimController controller(settings, &motion);
+        controller.setCrosshair(1200.0f, 540.0f);
+        Tracker tracker;
+        const ModelProfile profile = ModelProfile::defaultsFor(1);
+        controller.setCrosshair(1200.0f, -200000.0f);
+        prepareLargeTarget(&controller, &tracker, profile);
+        controller.setCrosshair(1200.0f, 540.0f);
+        const float fingerY = settings.anchorY;
+        for (int i = 0; i < 50; ++i) {
+            const AimOutput out = controller.step((108 + i * 8) * kMs, tracker, profile, PlayerInput());
+            if (out.action == AimAction::kTouchMove) {
+                return std::fabs(out.y - fingerY);
+            }
+        }
+        return -1.0f;
+    };
+    const float hipfire = firstVerticalMove(false);
+    const float scoped = firstVerticalMove(true);
+    std::printf("    first vertical move: hipfire %.1f px, scoped %.1f px\n", hipfire, scoped);
+    CHECK(hipfire > 0.0f);
+    CHECK(scoped > 0.0f);
+    CHECK(hipfire <= 6.0f);    // the hipfire Y cap
+    CHECK(scoped > hipfire);   // scoping in lifts the cap
+    CHECK(scoped <= 12.0f);    // ...to twice the hipfire cap
 }

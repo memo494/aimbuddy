@@ -1,8 +1,10 @@
 #include "roi_capture.h"
 
+#include <algorithm>
 #include <chrono>
 #include <cstring>
 
+#include "../core/scope_detect.h"
 #include "../utils/logger.h"
 
 namespace aimbuddy {
@@ -48,7 +50,7 @@ CaptureGeometry RoiCapture::geometry() const {
 
 RoiRect RoiCapture::currentRoi() const {
     return computeRoi(geometry(), zoneRadius_.load(std::memory_order_relaxed),
-                      modelSize_.load(std::memory_order_relaxed));
+                      modelSize_.load(std::memory_order_relaxed), scoped_.load(std::memory_order_relaxed));
 }
 
 bool RoiCapture::ingest(AHardwareBuffer* buffer, int64_t imageTimestampNs) {
@@ -71,7 +73,8 @@ bool RoiCapture::ingest(AHardwareBuffer* buffer, int64_t imageTimestampNs) {
     geometry.captureWidth = static_cast<int>(desc.width);
     geometry.captureHeight = static_cast<int>(desc.height);
     const RoiRect roi = computeRoi(geometry, zoneRadius_.load(std::memory_order_relaxed),
-                                   modelSize_.load(std::memory_order_relaxed));
+                                   modelSize_.load(std::memory_order_relaxed),
+                                   scoped_.load(std::memory_order_relaxed));
     if (roi.side <= 0) {
         return false;
     }
@@ -125,6 +128,40 @@ bool RoiCapture::ingest(AHardwareBuffer* buffer, int64_t imageTimestampNs) {
     // the next frame, so the observer can read it while the detector does.
     if (observer_) {
         observer_(frame);
+    }
+
+    // Once a second, the centre square downscaled to greyscale, for the scope-circle check.
+    // The buffer is locked a second time, only on those frames; a failed lock skips the probe
+    // and leaves the frame itself alone. The lock returns the buffer's origin (as the region
+    // copy above relies on), so the square's own offset is added here too.
+    const int64_t probeTimeNs = frame.captureTimeNs;
+    if (probeObserver_ != nullptr && probeTimeNs - lastProbeNs_ >= kScopeProbeIntervalNs) {
+        lastProbeNs_ = probeTimeNs;
+        const int square = std::min(static_cast<int>(desc.width), static_cast<int>(desc.height));
+        if (square >= kScopeProbeSide) {
+            ARect probeRect;
+            probeRect.left = (static_cast<int>(desc.width) - square) / 2;
+            probeRect.top = (static_cast<int>(desc.height) - square) / 2;
+            probeRect.right = probeRect.left + square;
+            probeRect.bottom = probeRect.top + square;
+            void* probePixels = nullptr;
+            if (AHardwareBuffer_lock(buffer, AHARDWAREBUFFER_USAGE_CPU_READ_OFTEN, -1, &probeRect,
+                                     &probePixels) == 0 &&
+                probePixels != nullptr) {
+                probe_.grey.resize(static_cast<size_t>(kScopeProbeSide) * kScopeProbeSide);
+                const size_t strideBytes = static_cast<size_t>(desc.stride) * 4;
+                const uint8_t* squareOrigin =
+                    static_cast<const uint8_t*>(probePixels) +
+                    static_cast<size_t>(probeRect.top) * strideBytes +
+                    static_cast<size_t>(probeRect.left) * 4;
+                makeScopeProbeGrey(squareOrigin, square, square, strideBytes, probe_.grey.data(),
+                                   kScopeProbeSide);
+                AHardwareBuffer_unlock(buffer, nullptr);
+                probe_.side = kScopeProbeSide;
+                probe_.captureTimeNs = probeTimeNs;
+                probeObserver_(probe_);
+            }
+        }
     }
     return true;
 }
