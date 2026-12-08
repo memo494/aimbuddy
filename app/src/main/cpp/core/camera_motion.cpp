@@ -181,7 +181,14 @@ bool CameraMotion::hasLearned() const {
 
 void CameraMotion::setScoped(bool scoped) {
     std::lock_guard<std::mutex> lock(mutex_);
-    active_ = scoped ? 1 : 0;
+    scopedByProbe_ = scoped;
+    active_ = (scopedByProbe_ || scopedByButton_) ? 1 : 0;
+}
+
+void CameraMotion::setScopedByButton(bool scoped) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    scopedByButton_ = scoped;
+    active_ = (scopedByProbe_ || scopedByButton_) ? 1 : 0;
 }
 
 bool CameraMotion::isScoped() const {

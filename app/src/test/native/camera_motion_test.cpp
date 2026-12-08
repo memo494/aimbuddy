@@ -102,6 +102,45 @@ TEST(camera_motion_keeps_a_scoped_gain_apart_from_the_hipfire_one) {
     CHECK(learned.scopedConfidence > 0.5f);
 }
 
+TEST(camera_motion_scope_probe_and_button_are_ored) {
+    // The phone report: a placed scope button switched the picture probe off entirely, so a
+    // player who placed it and never tapped it kept the hipfire gain — and the hipfire recoil
+    // rate — through a scope. The button is an override now: either source alone scopes in,
+    // and neither one going off clears the other.
+    CameraMotion motion;
+    motion.setPrior({1.5f, 1.5f, 0.05f, false}, true);
+    CHECK(!motion.isScoped());
+
+    // The picture probe alone scopes in; an untapped button must not clear it.
+    motion.setScoped(true);
+    CHECK(motion.isScoped());
+    motion.setScopedByButton(false);
+    CHECK(motion.isScoped());
+    motion.setScoped(false);
+    CHECK(!motion.isScoped());
+
+    // The button alone scopes in — a red dot the picture never recognises — and the probe
+    // saying "no ring" must not clear it.
+    motion.setScopedByButton(true);
+    CHECK(motion.isScoped());
+    motion.setScoped(false);
+    CHECK(motion.isScoped());
+    motion.setScopedByButton(false);
+    CHECK(!motion.isScoped());
+
+    // Both on: either one going off leaves it scoped; both off leaves it hipfire.
+    motion.setScoped(true);
+    motion.setScopedByButton(true);
+    CHECK(motion.isScoped());
+    motion.setScoped(false);
+    CHECK(motion.isScoped());
+    motion.setScopedByButton(true);
+    CHECK(motion.isScoped());
+    motion.setScopedByButton(false);
+    motion.setScoped(false);
+    CHECK(!motion.isScoped());
+}
+
 TEST(camera_motion_seeds_both_states_from_an_earlier_run) {
     CameraMotion motion;
     motion.setPrior({1.5f, 1.5f, 0.05f, false}, true);
