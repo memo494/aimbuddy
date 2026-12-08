@@ -585,26 +585,30 @@ void DetectionPipeline::onScopeProbe(const ScopeProbe& probe) {
     if (cameraMotion_ == nullptr) {
         return;
     }
-    // When the player has placed the scope button, their presses say it instead (aim_loop.cpp):
-    // the picture misses red dots and holo sights. The probe stands aside, as the old
-    // in-frame check did.
-    if (cameraMotion_->scopeFromButton()) {
-        return;
-    }
+    // The probe runs whether or not the player placed the scope button. A placed button used
+    // to switch this off entirely (the picture misses red dots and holo sights, so the button
+    // was the only source): a player who placed it and never tapped it kept the hipfire gain
+    // — and the hipfire recoil rate — through a scope, because nothing ever said they were
+    // scoped. The button is an override now, not a gate: it can say scoped on its own (a red
+    // dot), and the motion ORs the two sources, so the probe can no longer be silenced by a
+    // button that is never pressed. The capture still follows the probe alone — only a
+    // magnified scope widens the region, a red dot does not.
     std::lock_guard<std::mutex> lock(motionMutex_);
+    const bool wasScoped = cameraMotion_->isScoped();
     const bool scoped = looksScopedProbe(probe.grey.data(), probe.side);
-    if (scoped == cameraMotion_->isScoped()) {
-        return;
-    }
     cameraMotion_->setScoped(scoped);
     capture_.setScoped(scoped);
+    const bool nowScoped = cameraMotion_->isScoped();
+    if (nowScoped == wasScoped) {
+        return;
+    }
     // The gain in use at the change, so the exported log shows which gain the switch picked
     // without waiting for the next five-second Camera line: a scope-in that still plans with
     // the hipfire gain, or a scope-out that keeps the scoped one, is visible here at once.
     const CameraResponse response = cameraMotion_->response();
     char line[96];
     std::snprintf(line, sizeof(line), "%s (gain %.2f/%.2f)",
-                  scoped ? "looking through a scope" : "no longer looking through a scope", response.gainX,
+                  nowScoped ? "looking through a scope" : "no longer looking through a scope", response.gainX,
                   response.gainY);
     keepSessionLine(line);
 }

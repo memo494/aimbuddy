@@ -262,33 +262,39 @@ void AimLoop::sendScopeZone(const Display& display) {
     scopeButton_.reset();
 }
 
-/// Whether the player is looking through a scope, from their presses on the scope button. Without a
-/// placed button the detection pipeline reads it from the picture instead.
+/// Whether the player is looking through a scope, from their presses on the scope button. The
+/// button is an override, not the source: the picture probe in the pipeline still decides too,
+/// so a placed button that is never tapped no longer leaves the player on the hipfire gain
+/// through a scope. The button only adds scoped — for the sights the picture never recognises
+/// (red dots and holo sights) — and never takes it away from the probe. Without a placed button
+/// the picture is the only source. The log line says the scoped state in use, which the probe
+/// may already have set.
 void AimLoop::readScope(const touch::TouchLink::PlayerReport& report, int64_t nowNs) {
     if (!config_.scopeButtonSet) {
         if (scopeFromButton_) {
             scopeFromButton_ = false;
-            motion_->setScopeFromButton(false);
+            motion_->setScopedByButton(false);
             note("Scope: read from the picture again (no scope button)");
         }
         return;
     }
     if (!scopeFromButton_) {
         scopeFromButton_ = true;
-        motion_->setScopeFromButton(true);
-        motion_->setScoped(false);
-        loggedScoped_ = false;
-        note("Scope: told by the scope button (%s mode)", config_.scopeMode == ScopeButton::kHold ? "hold" : "tap");
+        motion_->setScopedByButton(false);
+        loggedScoped_ = motion_->isScoped();
+        note("Scope: the scope button is an override (%s mode) — the picture still decides too",
+             config_.scopeMode == ScopeButton::kHold ? "hold" : "tap");
     }
     if (report.atNs <= 0) {
         return;   // the helper has not said anything yet
     }
     const bool fresh = nowNs - report.atNs < kFireReportMaxAgeNs;
     const bool scoped = scopeButton_.update(config_.scopeMode, report.activity.scopeHeld, report.activity.scopePresses, fresh);
-    if (scoped != loggedScoped_) {
-        motion_->setScoped(scoped);
-        loggedScoped_ = scoped;
-        note("Scope: %s", scoped ? "on" : "off");
+    motion_->setScopedByButton(scoped);
+    const bool combined = motion_->isScoped();
+    if (combined != loggedScoped_) {
+        loggedScoped_ = combined;
+        note("Scope: %s", combined ? "on" : "off");
     }
 }
 
