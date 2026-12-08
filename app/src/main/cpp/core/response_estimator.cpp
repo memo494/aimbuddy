@@ -38,6 +38,46 @@ constexpr float kMaxGain = 80.0f;
 /// Least confidence at which a fit is taken to say anything about the gain.
 constexpr double kMinConfidence = 0.3;
 
+/// How far one sample's implied gain must be from the gain in use, as a factor, to count as
+/// misfitting: below the ~2x step of scoping in, above ordinary noise and turn wobble.
+constexpr double kStepRatio = 1.5;
+
+/// How close one sample's implied gain must be to the gain in use, as a factor, for that axis
+/// to count as fitting and so veto a misfit on the other axis: a noisy axis with barely enough
+/// travel to speak can land inside the misfit threshold by chance, and its "fit" must not
+/// overrule a clean misfit. Only a clear fit vetoes.
+constexpr double kStepClearFitRatio = 1.25;
+
+/// Informative samples in a row that must misfit in the same direction before a gain step is
+/// declared. Three spans ~375 ms at the 8 detections/s of a real match, past the ~180 ms a
+/// scope's reticle can bias the slides for.
+constexpr int kStepSamples = 3;
+
+/// Finger travel (pixels) a sample must carry along an axis for that axis's implied gain to say
+/// anything: a ratio over a finger that barely moved is noise, not a step.
+constexpr double kStepMinTravelPx = 2.0;
+
+/// How confident the straight fit must be before a sample misfitting it counts towards a
+/// step: a young fit's first estimate can be badly wrong, and the correct samples that follow
+/// it then "misfit" it and declare a step that never happened. Four samples make a fit valid
+/// (confidence 0.3) but not yet trustworthy; 0.7 is the level a fit that has seen enough clean
+/// samples to pin the gain down reaches.
+constexpr float kStepFitConfidence = 0.7f;
+
+/// Samples the estimator must have rebuilt before the step detector arms: a young fit is
+/// still finding its feet, and its first estimate can be badly wrong (it once read 2.04 for a
+/// true gain of 0.75) — correct samples then "misfit" against it and declare a step that never
+/// happened, throwing away the learning-in-progress. Four samples (one full estimate) is not
+/// enough for the fit to be trusted; eight is. A step in a freshly switched state waits for
+/// the extra four samples (~130 ms at the 33 ms camera-look spacing), which is cheap next to
+/// a false reset.
+constexpr int kStepArmSamples = 8;
+
+/// Samples the estimator must have rebuilt since its last reset before the two fits disagreeing
+/// counts against a step: just after a reset their delay is not yet pinned down, so they can
+/// disagree for no reason at all.
+constexpr int kStepVetoMinSamples = 8;
+
 /// How much worse neighbouring delays must fit, in units of the variance of what the fit leaves
 /// unexplained, for the delay to be believed. A fit that is worse by this much is unlikely to be so by chance.
 constexpr double kDelayContrast = 9.0;
@@ -96,11 +136,12 @@ void ResponseEstimator::addSample(const FingerLog& fingers, const SceneShift& sh
     if (mostTravel < kMinSampleTravel) {
         return;   // a quiet moment: nothing to learn, and nothing to forget either
     }
+    // Against the sample before it, when that one ended about when this one began.
+    const bool follows = before.valid && shift.fromNs - before.toNs <= kMaxGapNs && shift.fromNs >= before.toNs - kMaxGapNs;
+    noteSampleMisfit(current, before, follows, seconds);
     accumulate(straight_, current.slideX, current.slideY, current.fingerX, current.fingerY, shift.quality);
     ++samples_;
 
-    // Against the sample before it, when that one ended about when this one began.
-    const bool follows = before.valid && shift.fromNs - before.toNs <= kMaxGapNs && shift.fromNs >= before.toNs - kMaxGapNs;
     if (!follows) {
         return;
     }
@@ -229,11 +270,211 @@ ResponseEstimator::Estimate ResponseEstimator::fit(const Statistics& statistics)
     return result;
 }
 
+void ResponseEstimator::scale(Statistics& statistics, double factor) {
+    const auto scaleAxis = [&](Axis& axis) {
+        for (int j = 0; j < kDelayCount; ++j) {
+            axis.slideTimesFinger[j] *= factor;
+            axis.fingerSquared[j] *= factor;
+        }
+        axis.slideSquared *= factor;
+        axis.weight *= factor;
+    };
+    scaleAxis(statistics.x);
+    scaleAxis(statistics.y);
+}
+
+void ResponseEstimator::noteSampleMisfit(const Rates& sample, const Rates& before, bool follows, double seconds) {
+    // Only a state that has learned can be contradicted: with fewer samples than the detector's
+    // arming count, the fit is still finding its feet and any ratio against it is noise.
+    if (samples_ < kStepArmSamples) {
+        return;
+    }
+    const Estimate fitted = fit(straight_);
+    if (!fitted.valid) {
+        // The fit cannot judge this sample — conflicting data has just dropped its
+        // confidence, which is what a step does to a young fit. That is absence of evidence,
+        // not evidence against a step, so the run stands as it was, the way a silent sample
+        // leaves it.
+        return;
+    }
+    // RETUNE E7: a misfit only counts against a fit that can be trusted. A young fit's first
+    // estimate can be badly wrong (it once read 2.04 for a true gain of 0.75), and the correct
+    // samples that follow it then "misfit" it and declare a step that never happened — on the
+    // first scope-in, where the estimator starts empty and there is no old statistic to
+    // contradict, that false reset is pure cost. Below this confidence the fit is still
+    // finding its feet, so the sample says nothing either way and the run stands as it was.
+    if (fitted.confidence < kStepFitConfidence) {
+        return;
+    }
+    const double logThreshold = std::log(kStepRatio);
+    // A smooth turn of the player's own fills the straight fit's misfit but drops out of the
+    // changes fit, while a gain step moves both fits together: the straight gain a turn reports
+    // can be half the true one, and the changes fit still reads it right. So when the changes
+    // fit has anything to say, the two fits must agree before a misfit counts — a sample that
+    // misfits a straight fit the changes fit contradicts is a turn, not a step. Where the
+    // changes fit has no data (samples further apart than the 40 ms it compares), it stays
+    // silent and the straight fit decides on its own. This only applies once the estimator has
+    // rebuilt past its first few samples: just after a reset the two fits are young, their
+    // delay is not yet pinned down, and they can disagree for no reason at all — a veto there
+    // would blind the detector exactly when a second step can land.
+    const Estimate fittedChanges = fit(changes_);
+    if (samples_ >= kStepVetoMinSamples && fittedChanges.valid) {
+        const auto disagrees = [&](float straightGain, bool hasStraight, float changesGain, bool hasChanges) {
+            return hasStraight && hasChanges && straightGain >= kMinGain && changesGain >= kMinGain &&
+                   std::fabs(std::log(changesGain / straightGain)) > logThreshold;
+        };
+        if (disagrees(fitted.gainX, fitted.hasGainX, fittedChanges.gainX, fittedChanges.hasGainX) ||
+            disagrees(fitted.gainY, fitted.hasGainY, fittedChanges.gainY, fittedChanges.hasGainY)) {
+            misfitStreak_ = 0;
+            return;
+        }
+    }
+    // The delay the fit trusts: the sample's implied gain is read at that delay, where the
+    // finger's moves line up with the slides.
+    const int best = static_cast<int>(std::clamp(std::lround(fitted.delayS / kDelayStepS), 0L, static_cast<long>(kDelayCount) - 1));
+    // Each axis on its own: the gain the sample implies, against the gain in use. An axis only
+    // speaks when the finger moved far enough along it in this window for the ratio to mean
+    // anything, and when the fit has a gain for it at all. A slide that went with the finger
+    // instead of against it is the player's own turn in this sample, not the camera's answer,
+    // so that axis stays silent. A sample counts as misfitting only when every axis that speaks
+    // misfits, all in the same direction: a real step moves both axes together, while a turn
+    // can confound one and leave the other fitting.
+    int spoken = 0;            // agreed misfit direction of the axes that misfit, 0 when none misfit
+    bool anyFits = false;      // an axis that speaks and fits the gain in use
+    bool axesDisagree = false;
+    const auto checkAxis = [&](double slideRate, double fingerRate, float fittedGain, bool hasGain, bool invert) {
+        if (!hasGain || fittedGain < kMinGain) {
+            return;
+        }
+        const double travelPx = std::fabs(fingerRate * seconds);
+        if (travelPx < kStepMinTravelPx || std::fabs(fingerRate) < 1e-9) {
+            return;
+        }
+        const double slope = slideRate / fingerRate;
+        const double implied = invert ? slope : -slope;
+        if (!(implied > 0.0)) {
+            return;
+        }
+        const double logRatio = std::log(implied / static_cast<double>(fittedGain));
+        if (std::fabs(logRatio) <= logThreshold) {
+            // A clear fit on this axis vetoes a misfit on the other: a real step moves both
+            // axes together. A fit that is only just inside the misfit threshold is as likely
+            // to be noise on a short-travel axis, so it does not veto.
+            if (std::fabs(logRatio) <= std::log(kStepClearFitRatio)) {
+                anyFits = true;
+            }
+            return;
+        }
+        const int axisDirection = logRatio > 0.0 ? 1 : -1;
+        if (spoken != 0 && spoken != axisDirection) {
+            axesDisagree = true;
+            return;
+        }
+        spoken = axisDirection;
+    };
+    checkAxis(sample.slideX, sample.fingerX[best], fitted.gainX, fitted.hasGainX, false);
+    checkAxis(sample.slideY, sample.fingerY[best], fitted.gainY, fitted.hasGainY, invertY_);
+    if (axesDisagree || anyFits) {
+        // A sample that fits, or whose axes disagree, is evidence against a step: the run ends.
+        misfitStreak_ = 0;
+        return;
+    }
+    if (spoken == 0) {
+        // No axis speaks: the sample says nothing, so the run stands as it was — a quiet
+        // moment, or the finger turning around, is not a contradiction.
+        return;
+    }
+    // The changes fit's word on this one sample, when the sample before it is close enough in
+    // time to compare with: how the slide changed against how the finger travel changed drops
+    // a smooth turn of the player's own out, where the straight fit keeps it in. A pair that
+    // fits the changes gain contradicts a step outright, however the straight fit reads it;
+    // a pair that misfits the changes gain the same way confirms it. When the pair does not
+    // follow, or the finger barely changed between the two samples, the changes fit has
+    // nothing to say about this sample and the straight fit decides on its own.
+    if (follows && fittedChanges.valid) {
+        const int bestChanges =
+            static_cast<int>(std::clamp(std::lround(fittedChanges.delayS / kDelayStepS), 0L, static_cast<long>(kDelayCount) - 1));
+        int changesSpoken = 0;
+        bool changesFits = false;
+        const auto checkChange = [&](double slideRate, double beforeSlideRate, double fingerRate, double beforeFingerRate,
+                                     float fittedGain, bool hasGain, bool invert) {
+            if (!hasGain || fittedGain < kMinGain) {
+                return;
+            }
+            const double fingerChange = fingerRate - beforeFingerRate;
+            const double travelPx = std::fabs(fingerChange * seconds);
+            if (travelPx < kStepMinTravelPx || std::fabs(fingerChange) < 1e-9) {
+                return;
+            }
+            const double slope = (slideRate - beforeSlideRate) / fingerChange;
+            const double implied = invert ? slope : -slope;
+            if (!(implied > 0.0)) {
+                return;
+            }
+            const double logRatio = std::log(implied / static_cast<double>(fittedGain));
+            if (std::fabs(logRatio) <= logThreshold) {
+                // Only a clear fit contradicts: a pair whose implied gain merely lands inside
+                // the misfit threshold may be noise on a small finger change.
+                if (std::fabs(logRatio) <= std::log(kStepClearFitRatio)) {
+                    changesFits = true;
+                }
+                return;
+            }
+            const int axisDirection = logRatio > 0.0 ? 1 : -1;
+            if (changesSpoken != 0 && changesSpoken != axisDirection) {
+                changesSpoken = 0;
+                changesFits = true;   // the axes disagree: not a confirmation
+                return;
+            }
+            changesSpoken = axisDirection;
+        };
+        checkChange(sample.slideX, before.slideX, sample.fingerX[bestChanges], before.fingerX[bestChanges], fittedChanges.gainX,
+                    fittedChanges.hasGainX, false);
+        checkChange(sample.slideY, before.slideY, sample.fingerY[bestChanges], before.fingerY[bestChanges], fittedChanges.gainY,
+                    fittedChanges.hasGainY, invertY_);
+        if (changesFits || (changesSpoken != 0 && changesSpoken != spoken)) {
+            misfitStreak_ = 0;
+            return;
+        }
+    }
+    // Consecutive samples in the same direction add up; one the other way restarts the count.
+    if (misfitStreak_ == 0 || (misfitStreak_ > 0) == (spoken > 0)) {
+        misfitStreak_ += spoken;
+    } else {
+        misfitStreak_ = spoken;
+    }
+}
+
+bool ResponseEstimator::stepSuspected() const {
+    // RETUNE E2a: the both-directions finger rule is dropped. It was meant to keep a steady
+    // turn from looking like a step, but the finger only moves both ways across a strafe
+    // reversal (~500 ms), so a step had to wait for a reversal before it could be declared —
+    // detection took ~350 ms at 8/s and sometimes never fired at all when noise broke the
+    // streak first. The same-direction rule and the changes fit's vetoes are the turn guards
+    // now; the follow bench (turn-heavy, no step) is the control that they hold.
+    // RETUNE E3: the detector arms only once the fit has rebuilt past eight samples, so a
+    // young fit's noisy first estimate cannot be "contradicted" by the correct samples
+    // that follow it. (Arming at four was tried: it did not improve the untold settle — the
+    // streak, not the arming, is the bottleneck — and it raised the told false fires.)
+    // (E6, two misfits instead of three, was tried and reverted: it false-fired on the
+    // turn-heavy follow bench (0.2 resets at 15/s) and nearly tripled the told false fires.)
+    return samples_ >= kStepArmSamples && std::abs(misfitStreak_) >= kStepSamples;
+}
+
+void ResponseEstimator::forgetFast(double factor) {
+    const double kept = std::clamp(factor, 0.0, 1.0);
+    scale(straight_, kept);
+    scale(changes_, kept);
+    samples_ = 0;
+    misfitStreak_ = 0;
+}
+
 void ResponseEstimator::reset() {
     straight_ = Statistics();
     changes_ = Statistics();
     previous_ = Rates();
     samples_ = 0;
+    misfitStreak_ = 0;
 }
 
 }  // namespace aimbuddy

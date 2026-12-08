@@ -467,6 +467,7 @@ simulation::SimulatedGame::Path running(float speedPxS) {
 struct FollowScore {
     double rmsPx = 0.0;
     double onHeadShare = 0.0;
+    double resets = 0.0;   ///< Gain-step resets declared in the run: with no gain step at all, any is a false positive.
 };
 
 /// Runs one moving-target case with each seed and averages what the aim did.
@@ -496,10 +497,12 @@ FollowScore runFollowCase(const simulation::SimulatedGame::Truth& truth, const s
         });
         total.rmsPx += std::sqrt(squares / samples);
         total.onHeadShare += static_cast<double>(onHead) / samples;
+        total.resets += static_cast<double>(game.camera().gainStepResets());
     }
     const double seeds = static_cast<double>(std::size(kSeeds));
     total.rmsPx /= seeds;
     total.onHeadShare /= seeds;
+    total.resets /= seeds;
     return total;
 }
 
@@ -543,12 +546,13 @@ void benchMovingTargets() {
         {"run 300 px/s", running(300.0f)},
         {"run 400 px/s, stop 0.6 s", stopAndGo(400.0f, 0.6f)},
     };
-    std::printf("\n| target | detections | RMS error | head under the crosshair |\n");
-    std::printf("| --- | --- | ---: | ---: |\n");
+    std::printf("\n| target | detections | RMS error | head under the crosshair | step resets |\n");
+    std::printf("| --- | --- | ---: | ---: | ---: |\n");
     for (const Motion& motion : motions) {
         for (const Phone& phone : phones) {
             const FollowScore score = runFollowCase(phone.truth, motion.path, phone.delayKalman);
-            std::printf("| %-36s | %-20s | %6.1f px | %5.1f%% |\n", motion.name, phone.name, score.rmsPx, 100.0 * score.onHeadShare);
+            std::printf("| %-36s | %-20s | %6.1f px | %5.1f%% | %5.1f |\n", motion.name, phone.name, score.rmsPx,
+                        100.0 * score.onHeadShare, score.resets);
         }
     }
 }
@@ -986,10 +990,12 @@ bool scopedAt(float t) {
 }
 
 /// How the aim did in the scoped scenario: the RMS error in the 2 s after each scope-in, how
-/// long after the second scope-in the gain in use settled on the scoped value (0.75), how
-/// many locks were lost in those 2 s, how far the finger travelled in them, and the lowest
-/// camera confidence there (the travel-cap floor's job is to keep the finger moving when the
-/// confidence dips after the step).
+/// long after each scope-in the gain in use settled on the scoped value (0.75), how many locks
+/// were lost in the 2 s after the second scope-in, how far the finger travelled in them, and the
+/// lowest camera confidence there (the travel-cap floor's job is to keep the finger moving when
+/// the confidence dips after the step). The RMS in the first half-second after each scope-in is
+/// reported on its own: most of the error is there, and the 2 s windows dilute it. The step
+/// resets are reported too, so a gain-step declaration during a scope-in is visible.
 struct ScopedScore {
     double rmsFirstS = 0.0;
     double rmsSecondS = 0.0;
@@ -997,6 +1003,10 @@ struct ScopedScore {
     double lockLosses = 0.0;
     double travelSecondS = 0.0;
     double minConfidenceSecondS = 0.0;
+    double settleFirstS = -1.0;
+    double rmsFirstHalfS = 0.0;
+    double rmsSecondHalfS = 0.0;
+    double resets = 0.0;
 };
 
 /// Runs one scoped case with each seed and averages what the aim did. With `told` the assist is
@@ -1007,6 +1017,8 @@ ScopedScore runScopedCase(const simulation::SimulatedGame::Truth& phoneTruth, bo
     ScopedScore total;
     double settleSum = 0.0;
     int settled = 0;
+    double settleFirstSum = 0.0;
+    int settledFirst = 0;
     for (const uint32_t seed : kSeeds) {
         simulation::SimulatedGame::Truth truth = phoneTruth;
         truth.gainAt = [](float t) { return scopedAt(t) ? 0.75f : 1.5f; };
@@ -1030,6 +1042,12 @@ ScopedScore runScopedCase(const simulation::SimulatedGame::Truth& phoneTruth, bo
         double secondSquares = 0.0;
         int firstSamples = 0;
         int secondSamples = 0;
+        double firstHalfSquares = 0.0;
+        double secondHalfSquares = 0.0;
+        int firstHalfSamples = 0;
+        int secondHalfSamples = 0;
+        std::vector<float> firstGains;   // the gain in use each millisecond of the 2 s after the first scope-in
+        firstGains.reserve(2000);
         std::vector<float> secondGains;   // the gain in use each millisecond of the 2 s after the second scope-in
         secondGains.reserve(2000);
         uint64_t lostAt7 = 0;
@@ -1044,6 +1062,11 @@ ScopedScore runScopedCase(const simulation::SimulatedGame::Truth& phoneTruth, bo
             if (t >= 2.0f && t < 4.0f) {
                 firstSquares += distanceSq;
                 ++firstSamples;
+                firstGains.push_back(game.camera().response().gainX);
+                if (t < 2.5f) {
+                    firstHalfSquares += distanceSq;
+                    ++firstHalfSamples;
+                }
             }
             if (t >= 7.0f && t < 9.0f) {
                 secondSquares += distanceSq;
@@ -1052,6 +1075,10 @@ ScopedScore runScopedCase(const simulation::SimulatedGame::Truth& phoneTruth, bo
                 minConfidence = std::min(minConfidence, game.camera().confidence());
                 if (travelAt7 < 0.0) {
                     travelAt7 = game.cameraTravelByAssistPx();
+                }
+                if (t < 7.5f) {
+                    secondHalfSquares += distanceSq;
+                    ++secondHalfSamples;
                 }
                 if (!readAt7) {
                     lostAt7 = game.tracker().lockLost();
@@ -1068,23 +1095,35 @@ ScopedScore runScopedCase(const simulation::SimulatedGame::Truth& phoneTruth, bo
         });
         total.rmsFirstS += std::sqrt(firstSquares / std::max(firstSamples, 1));
         total.rmsSecondS += std::sqrt(secondSquares / std::max(secondSamples, 1));
+        total.rmsFirstHalfS += std::sqrt(firstHalfSquares / std::max(firstHalfSamples, 1));
+        total.rmsSecondHalfS += std::sqrt(secondHalfSquares / std::max(secondHalfSamples, 1));
         total.lockLosses += static_cast<double>(lostAt9 - lostAt7);
         total.travelSecondS += travelAt9 - travelAt7;
         total.minConfidenceSecondS += minConfidence;
-        // The first instant after 7 s from which the gain in use stays within 10% of the true
-        // scoped gain (0.75) to the end of the window.
-        float settle = -1.0f;
-        float lastBad = -1.0f;
-        for (size_t i = 0; i < secondGains.size(); ++i) {
-            if (std::fabs(secondGains[i] - 0.75f) >= 0.075f) {
-                lastBad = 7.0f + static_cast<float>(i) * 0.001f;
+        total.resets += static_cast<double>(game.camera().gainStepResets());
+        // The first instant after a scope-in from which the gain in use stays within 10% of the
+        // true scoped gain (0.75) to the end of the window.
+        const auto settleFrom = [](const std::vector<float>& gains, float fromS) {
+            float settle = -1.0f;
+            float lastBad = -1.0f;
+            for (size_t i = 0; i < gains.size(); ++i) {
+                if (std::fabs(gains[i] - 0.75f) >= 0.075f) {
+                    lastBad = fromS + static_cast<float>(i) * 0.001f;
+                }
             }
+            if (lastBad < 0.0f) {
+                settle = 0.0f;   // on the scoped gain before the window even started
+            } else if (lastBad < fromS + 2.0f) {
+                settle = lastBad + 0.001f - fromS;
+            }
+            return settle;
+        };
+        const float settleFirst = settleFrom(firstGains, 2.0f);
+        if (settleFirst >= 0.0f) {
+            settleFirstSum += settleFirst;
+            ++settledFirst;
         }
-        if (lastBad < 0.0f) {
-            settle = 0.0f;   // on the scoped gain before the window even started
-        } else if (lastBad < 9.0f) {
-            settle = lastBad + 0.001f - 7.0f;
-        }
+        const float settle = settleFrom(secondGains, 7.0f);
         if (settle >= 0.0f) {
             settleSum += settle;
             ++settled;
@@ -1093,9 +1132,13 @@ ScopedScore runScopedCase(const simulation::SimulatedGame::Truth& phoneTruth, bo
     const double seeds = static_cast<double>(std::size(kSeeds));
     total.rmsFirstS /= seeds;
     total.rmsSecondS /= seeds;
+    total.rmsFirstHalfS /= seeds;
+    total.rmsSecondHalfS /= seeds;
     total.lockLosses /= seeds;
     total.travelSecondS /= seeds;
     total.minConfidenceSecondS /= seeds;
+    total.resets /= seeds;
+    total.settleFirstS = settledFirst > 0 ? settleFirstSum / settledFirst : -1.0;
     total.settleS = settled > 0 ? settleSum / settled : -1.0;
     return total;
 }
@@ -1115,21 +1158,28 @@ void benchScoped() {
         {"15/s, 70 ms", phoneDetecting(66, 70, 3.0f)},
         {"8/s, 124 ms", phoneDetecting(125, 124, 3.5f)},
     };
-    std::printf("\n| told about the scope | detections | RMS after 1st scope-in | RMS after 2nd scope-in | gain settles after 2nd | locks lost after 2nd | travel after 2nd | min confidence after 2nd |\n");
-    std::printf("| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |\n");
+    std::printf("\n| told about the scope | detections | RMS after 1st scope-in | RMS 0.5 s after 1st | gain settles after 1st | RMS after 2nd scope-in | RMS 0.5 s after 2nd | gain settles after 2nd | locks lost after 2nd | travel after 2nd | min confidence after 2nd | step resets |\n");
+    std::printf("| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |\n");
     const ScopedVariant horizontal{"strafe, horizontal", scopedStrafe()};
     for (const bool told : {false, true}) {
         for (const Phone& phone : phones) {
             const ScopedScore score = runScopedCase(phone.truth, told, horizontal);
             char settle[24];
+            char settleFirst[24];
             if (score.settleS < 0.0) {
                 std::snprintf(settle, sizeof(settle), "never");
             } else {
                 std::snprintf(settle, sizeof(settle), "%.2f s", score.settleS);
             }
-            std::printf("| %-20s | %-11s | %6.1f px | %6.1f px | %11s | %5.1f | %8.0f px | %5.2f |\n", told ? "yes (per-state gain)" : "no (as before)",
-                        phone.name, score.rmsFirstS, score.rmsSecondS, settle, score.lockLosses, score.travelSecondS,
-                        score.minConfidenceSecondS);
+            if (score.settleFirstS < 0.0) {
+                std::snprintf(settleFirst, sizeof(settleFirst), "never");
+            } else {
+                std::snprintf(settleFirst, sizeof(settleFirst), "%.2f s", score.settleFirstS);
+            }
+            std::printf("| %-20s | %-11s | %6.1f px | %6.1f px | %11s | %6.1f px | %6.1f px | %11s | %5.1f | %8.0f px | %5.2f | %5.1f |\n",
+                        told ? "yes (per-state gain)" : "no (as before)", phone.name, score.rmsFirstS, score.rmsFirstHalfS,
+                        settleFirst, score.rmsSecondS, score.rmsSecondHalfS, settle, score.lockLosses, score.travelSecondS,
+                        score.minConfidenceSecondS, score.resets);
         }
     }
 
@@ -1148,6 +1198,105 @@ void benchScoped() {
             std::printf("| %-22s | %-11s | %6.1f px | %6.1f px | %5.1f |\n", variant.name, phone.name, score.rmsFirstS,
                         score.rmsSecondS, score.lockLosses);
         }
+    }
+}
+
+/// How the aim did after a gain step at a known time: how long the gain in use took to settle
+/// on the new value, and how many step resets the detector declared getting there.
+struct StepScore {
+    double settleS = -1.0;
+    double resets = 0.0;
+};
+
+/// Runs one gain-step case with each seed: the true gain steps from `fromGain` to `toGain` at
+/// `stepS`, the assist is never told anything about it, and the settle is the first instant
+/// after the step from which the gain in use stays within 10% of `toGain` to the end of a 2 s
+/// window. `scopedAt` is empty for a step with no scoping at all; when given, the assist is
+/// told the player is scoped whenever it says so.
+StepScore runStepCase(const simulation::SimulatedGame::Truth& phoneTruth, const simulation::SimulatedGame::Path& path,
+                      float stepS, float fromGain, float toGain, const std::function<bool(float)>& scopedAt,
+                      const std::function<float(float)>& zoomAt) {
+    StepScore total;
+    double settleSum = 0.0;
+    int settled = 0;
+    for (const uint32_t seed : kSeeds) {
+        simulation::SimulatedGame::Truth truth = phoneTruth;
+        truth.gainAt = [=](float t) { return t < stepS ? fromGain : toGain; };
+        if (scopedAt) {
+            truth.scopedAt = scopedAt;
+        }
+        if (zoomAt) {
+            truth.zoomAt = zoomAt;
+        }
+        simulation::SimulatedGame game(truth, simulation::baseSettings(), path, seed);
+        std::vector<float> gains;   // the gain in use each millisecond of the 2 s after the step
+        gains.reserve(2000);
+        game.run(stepS + 2.0f, [&](float t, float, float) {
+            if (t >= stepS) {
+                gains.push_back(game.camera().response().gainX);
+            }
+        });
+        total.resets += static_cast<double>(game.camera().gainStepResets());
+        float lastBad = -1.0f;
+        for (size_t i = 0; i < gains.size(); ++i) {
+            if (std::fabs(gains[i] - toGain) >= 0.1f * toGain) {
+                lastBad = stepS + static_cast<float>(i) * 0.001f;
+            }
+        }
+        if (lastBad < 0.0f) {
+            settleSum += 0.0;
+            ++settled;
+        } else if (lastBad < stepS + 2.0f) {
+            settleSum += lastBad + 0.001f - stepS;
+            ++settled;
+        }
+    }
+    const double seeds = static_cast<double>(std::size(kSeeds));
+    total.settleS = settled > 0 ? settleSum / settled : -1.0;
+    total.resets /= seeds;
+    return total;
+}
+
+/// A gain step the picture detector can never see, judged two ways: the gain steps 1.5 to 0.75
+/// with no scoping at all (a sensitivity change mid-fight), and the same step while the player
+/// is scoped throughout but the scoped state learned the hipfire gain first (a stored scoped
+/// gain that was wrong). In both, the step detector is the only thing that can notice.
+void benchGainStepCases() {
+    struct Phone {
+        const char* name;
+        simulation::SimulatedGame::Truth truth;
+    };
+    const Phone phones[] = {
+        {"60/s, 20 ms", phoneDetecting(16, 20, 2.0f)},
+        {"30/s, 40 ms", phoneDetecting(33, 40, 2.5f)},
+        {"15/s, 70 ms", phoneDetecting(66, 70, 3.0f)},
+        {"8/s, 124 ms", phoneDetecting(125, 124, 3.5f)},
+    };
+    const auto alwaysScoped = [](float) { return true; };
+    const auto zoom4 = [](float) { return 4.0f; };
+    std::printf("\n| gain step, no scoping | detections | gain settles | step resets |\n");
+    std::printf("| --- | --- | ---: | ---: |\n");
+    for (const Phone& phone : phones) {
+        const StepScore score = runStepCase(phone.truth, strafingLegs(400.0f, 0.5f), 2.0f, 1.5f, 0.75f, {}, {});
+        char settle[24];
+        if (score.settleS < 0.0) {
+            std::snprintf(settle, sizeof(settle), "never");
+        } else {
+            std::snprintf(settle, sizeof(settle), "%.2f s", score.settleS);
+        }
+        std::printf("| %-20s | %-11s | %10s | %5.1f |\n", "1.5 to 0.75 at 2 s", phone.name, settle, score.resets);
+    }
+    std::printf("\n| gain step, scoped throughout | detections | gain settles | step resets |\n");
+    std::printf("| --- | --- | ---: | ---: |\n");
+    for (const Phone& phone : phones) {
+        const StepScore score = runStepCase(phone.truth, strafingLegs(1600.0f, 0.5f), 2.0f, 1.5f, 0.75f, alwaysScoped, zoom4);
+        char settle[24];
+        if (score.settleS < 0.0) {
+            std::snprintf(settle, sizeof(settle), "never");
+        } else {
+            std::snprintf(settle, sizeof(settle), "%.2f s", score.settleS);
+        }
+        std::printf("| %-20s | %-11s | %10s | %5.1f |\n", "1.5 to 0.75 at 2 s", phone.name, settle, score.resets);
     }
 }
 
@@ -1385,6 +1534,7 @@ int main(int argc, char** argv) {
     }
     if (argc > 1 && std::string(argv[1]) == "scope") {
         benchScoped();
+        benchGainStepCases();
         return 0;
     }
     if (argc > 1 && std::string(argv[1]) == "gate") {
