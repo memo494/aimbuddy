@@ -18,6 +18,14 @@ constexpr float kMinTargetOpacity = 0.6f;
 /// Once locked, a target may drift this much further out than the field of view before it is dropped.
 constexpr float kLockedFovSlack = 1.2f;
 
+/// While looking through a scope the field of view is this many times wider: zoom shrinks the
+/// angular reach of a fixed pixel radius, so a target the assist would take hipfire is ignored
+/// scoped, and a locked one is dropped sooner. The detector reports only that the player is
+/// scoped, not which zoom, so one factor serves every scope: 2 restores the whole reach at 2x
+/// zoom and half the lost reach at 4x. A starting value to calibrate on the phone, not a
+/// measured zoom — the same starting factor widens the detector's region (see kScopedRoiScale).
+constexpr float kScopedFovScale = 2.0f;
+
 /// Time constants of the approach to the target: slowest at strength 0, fastest at strength 1.
 constexpr float kSlowestTimeConstantS = 0.20f;
 constexpr float kFastestTimeConstantS = 0.025f;
@@ -584,7 +592,13 @@ void AimController::rankTargets(const TrackView* views, int count, const ModelPr
         const AimPoint point = chooseAimPoint(view, nullptr, settings_.zone);
         const float distance = std::hypot(point.x - crosshairX_, point.y - crosshairY_);
         const bool isLocked = view.id == lockedId;
-        const float reach = isLocked ? settings_.fovRadiusPx * kLockedFovSlack : settings_.fovRadiusPx;
+        float reach = settings_.fovRadiusPx;
+        if (motion_ != nullptr && motion_->isScoped()) {
+            reach *= kScopedFovScale;
+        }
+        if (isLocked) {
+            reach *= kLockedFovSlack;
+        }
         if (distance > reach) {
             continue;
         }
@@ -906,6 +920,11 @@ AimController::FingerStep AimController::planFingerStep(int64_t nowNs, const Cam
         return FingerStep();
     }
     const float blindness = motion_->blindness(nowNs);
+    // While scoped the scene moves faster per pixel of target motion (the same world speed is
+    // more screen pixels at a zoom), so the finger must be allowed bigger steps and a stronger
+    // recoil drag: both scale by the same 2.0 starting factor the reach and the detector's
+    // region use. The speed cap below still bounds the overall motion.
+    const float zoomScale = motion_->isScoped() ? kScopedFovScale : 1.0f;
     const float gainX = std::clamp(response.gainX, 0.05f, 100.0f);
     const float gainY = std::clamp(response.gainY, 0.05f, 100.0f);
     const float yDirection = response.invertY ? -1.0f : 1.0f;
@@ -981,14 +1000,16 @@ AimController::FingerStep AimController::planFingerStep(int64_t nowNs, const Cam
 
     // Independently damp acceleration on X and Y, then apply absolute per-update caps. Vertical
     // filtering is deliberately stronger, and no invalid detector/gain result can reach dispatch.
-    step.x = stableAxisStep(step.x, previousStepX_, settings_.maxFingerStepXPx, settings_.smoothingTimeXS, dt);
+    // While scoped the caps scale by the zoom factor, so a vertical correction that needs 12 px
+    // a step at 4x is not squeezed through the 6 px hipfire cap.
+    step.x = stableAxisStep(step.x, previousStepX_, settings_.maxFingerStepXPx * zoomScale, settings_.smoothingTimeXS, dt);
     // While shooting, a downward step (against the climb) may be several times the usual vertical cap:
     // the cap is there to contain a jumpy box, and at its usual size it cannot keep up with a rifle's
     // climb through a scope, so the aim rose off the target. Upward steps keep the usual cap.
     const bool againstClimb = step.y * yDirection > 0.0f;
     const float capY = shooting && againstClimb ? settings_.maxFingerStepYPx * kShootingDownCapFactor
                                                  : settings_.maxFingerStepYPx;
-    step.y = stableAxisStep(step.y, previousStepY_, capY, settings_.smoothingTimeYS, dt);
+    step.y = stableAxisStep(step.y, previousStepY_, capY * zoomScale, settings_.smoothingTimeYS, dt);
     previousStepX_ = pursuit.onTarget() ? 0.0f : step.x;
     previousStepY_ = pursuit.onTarget() ? 0.0f : step.y;
     return step;

@@ -26,11 +26,6 @@ constexpr float kStatsSmoothing = 0.05f;
 /// not to take much from the game.
 constexpr int64_t kCameraLookIntervalNs = 30'000'000;
 
-/// How often the picture is checked for a scope: scoping in and out takes a second or so, and the
-/// check reads a few thousand pixels of a frame already in hand, so once a second is plenty and
-/// costs nothing.
-constexpr int64_t kScopeCheckIntervalNs = 1'000'000'000;
-
 /// How often debug builds print the statistics to the log.
 constexpr int64_t kStatsLogIntervalNs = 5'000'000'000;
 
@@ -105,6 +100,7 @@ RoiFrame makeAgreementProbeFrame(int side) {
 
 DetectionPipeline::DetectionPipeline() {
     capture_.setFrameObserver([this](const RoiFrame& frame) { measureCameraMotion(frame); });
+    capture_.setScopeProbeObserver([this](const ScopeProbe& probe) { onScopeProbe(probe); });
 }
 
 bool DetectionPipeline::loadModel(const std::string& paramPath, const std::string& binPath, const ModelProfile& profile) {
@@ -499,16 +495,8 @@ void DetectionPipeline::measureCameraMotion(const RoiFrame& frame) {
         return;
     }
     std::lock_guard<std::mutex> lock(motionMutex_);
-    // Whether the player is looking through a scope, read from the picture once a second: the
-    // scope's dark ring and reticle (see scope_detect.h). The camera answers the finger
-    // differently scoped, so the motion keeps a learned gain per state and switches on this.
-    // It runs even when this frame is too soon after the last look to measure a slide from.
-    // When the player has placed the scope button, their presses say it instead (aim_loop.cpp): the
-    // picture misses red dots and holo sights.
-    if (!cameraMotion_->scopeFromButton() && frame.captureTimeNs - lastScopeCheckNs_ >= kScopeCheckIntervalNs) {
-        lastScopeCheckNs_ = frame.captureTimeNs;
-        cameraMotion_->setScoped(looksScoped(frame.rgba.data(), frame.roi.side));
-    }
+    // The scope state comes from the once-a-second probe, not from this frame: the detector's
+    // small region sits inside the scope circle and cannot see its ring (see scope_detect.h).
     const float limit = maxRate_.load(std::memory_order_relaxed);
     const int64_t intervalNs = std::max(kCameraLookIntervalNs, limit > 0.0f ? static_cast<int64_t>(1e9f / limit) : int64_t{0});
     // A frame stamped no later than the last one looked at cannot be placed after it: after a stall one frame takes
@@ -538,6 +526,13 @@ void DetectionPipeline::measureCameraMotion(const RoiFrame& frame) {
         const float left = (view.centerX - view.width * 0.5f) * captureOfScreen - static_cast<float>(frame.roi.x);
         const float top = (view.centerY - view.height * 0.5f) * captureOfScreen - static_cast<float>(frame.roi.y);
         movers[moverCount++] = {left, top, left + view.width * captureOfScreen, top + view.height * captureOfScreen};
+    }
+    // While scoped the reticle is glued to the screen: seed its pixels as static at once instead
+    // of waiting for the usual learning, so the first measured slide after scoping in is not
+    // pulled towards zero by the crosshair. Seeding runs before every look while scoped, so a
+    // change of region size (which clears the scores) cannot leave the reticle unmasked.
+    if (cameraMotion_->isScoped()) {
+        sceneMotion_.seedStaticReticle();
     }
     const GlobalShift shift = sceneMotion_.push(frame.rgba.data(), frame.roi.side, frame.roi.side * 4, movers, moverCount);
     if (lastFrameNs_ > 0) {
@@ -572,6 +567,46 @@ void DetectionPipeline::measureCameraMotion(const RoiFrame& frame) {
 #endif
     }
     lastFrameNs_ = frame.captureTimeNs;
+}
+
+/**
+ * Reads one scope probe — the centre square downscaled to greyscale, once a second — and
+ * switches the camera's scoped state on what its dark ring says. The camera answers the
+ * finger differently scoped, so the motion keeps a learned gain per state and switches on
+ * this; the zoom-aware region (fix #4) reads the same state.
+ *
+ * A change of state is written to the session log as its own line, not only into the
+ * five-second Camera line: a look through a scope often lasts a second or two, and the
+ * five-second line samples the state at the end of its interval, so it mostly misses it.
+ * The session log is kept whether or not logcat shows it, so the change is visible in the
+ * exported log in release builds too.
+ */
+void DetectionPipeline::onScopeProbe(const ScopeProbe& probe) {
+    if (cameraMotion_ == nullptr) {
+        return;
+    }
+    // When the player has placed the scope button, their presses say it instead (aim_loop.cpp):
+    // the picture misses red dots and holo sights. The probe stands aside, as the old
+    // in-frame check did.
+    if (cameraMotion_->scopeFromButton()) {
+        return;
+    }
+    std::lock_guard<std::mutex> lock(motionMutex_);
+    const bool scoped = looksScopedProbe(probe.grey.data(), probe.side);
+    if (scoped == cameraMotion_->isScoped()) {
+        return;
+    }
+    cameraMotion_->setScoped(scoped);
+    capture_.setScoped(scoped);
+    // The gain in use at the change, so the exported log shows which gain the switch picked
+    // without waiting for the next five-second Camera line: a scope-in that still plans with
+    // the hipfire gain, or a scope-out that keeps the scoped one, is visible here at once.
+    const CameraResponse response = cameraMotion_->response();
+    char line[96];
+    std::snprintf(line, sizeof(line), "%s (gain %.2f/%.2f)",
+                  scoped ? "looking through a scope" : "no longer looking through a scope", response.gainX,
+                  response.gainY);
+    keepSessionLine(line);
 }
 
 #ifdef AIMBUDDY_DEBUG_HOOKS

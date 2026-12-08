@@ -506,6 +506,30 @@ TEST(roi_is_centred_and_clamped) {
     CHECK(computeRoi(geometry, 600.0f, 640).side == 720);
 }
 
+TEST(roi_widens_while_scoped_and_keeps_the_hipfire_size_otherwise) {
+    CaptureGeometry geometry;
+    geometry.screenWidth = 2400;
+    geometry.screenHeight = 1080;
+    geometry.captureWidth = 1600;
+    geometry.captureHeight = 720;
+
+    // The hipfire region is unchanged by the extra argument.
+    CHECK(computeRoi(geometry, 200.0f, 256, false).side == 266);
+    // Scoped, the region doubles: 400 screen px becomes 800, which is 532 capture px here.
+    const RoiRect scoped = computeRoi(geometry, 200.0f, 256, true);
+    CHECK(scoped.side == 532);
+    CHECK(scoped.x + scoped.side / 2 == geometry.captureWidth / 2);    // still centred horizontally
+    CHECK(scoped.y + scoped.side / 2 == geometry.captureHeight / 2);   // and vertically
+    // A small zone doubles too, but never below the model input.
+    CHECK(computeRoi(geometry, 50.0f, 256, true).side == 256);
+    // The scoped cap is higher than the hipfire one: the same large zone reaches the short
+    // edge scoped (800 capture px asked for) where hipfire stops at 1.75 x the model input.
+    CHECK(computeRoi(geometry, 600.0f, 256, true).side == 720);
+    CHECK(computeRoi(geometry, 600.0f, 256, false).side == 448);
+    // No geometry still gives no region, scoped or not.
+    CHECK(computeRoi(CaptureGeometry(), 200.0f, 256, true).side == 0);
+}
+
 TEST(roi_is_empty_while_the_capture_has_another_shape_than_the_screen) {
     // The display turned from portrait to landscape: frames of the new landscape size came while the screen was
     // still known as portrait, and each of their boxes was scaled by 0.675 where it should have been 1.5.
