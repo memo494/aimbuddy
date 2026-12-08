@@ -6,6 +6,7 @@
 #include <cstdio>
 #include <cstdlib>
 
+#include "model_profile.h"
 #include "tracker.h"
 
 namespace aimbuddy {
@@ -26,6 +27,16 @@ constexpr int kMaxExclusionZones = 8;
 /// A zone covering more than this share of the screen is treated as unset: it would drop nearly
 /// every target, and that is a mistake in drawing, not a zone.
 constexpr float kExclusionZoneGuardFraction = 0.80f;
+
+/// How far above a zone's top edge a head box may hang and still be dropped, as a share of the
+/// screen height. The player's own head sits just above the rectangle drawn around their body:
+/// its centre is above the top edge, so the centre rule misses it, and the aim locks onto it.
+/// A head whose bottom edge ends within this reach above the top edge, in the zone's column, is
+/// dropped too. Only heads: a body in the same place is a real enemy standing where the player
+/// stands, and the aim locks onto bodies — dropping the head only moves the aim point to the
+/// body's own estimate, it never loses the lock. A centred enemy's body is tall and its bottom
+/// sits far below the top edge, so it is never caught here either.
+constexpr float kExclusionZoneHeadReach = 0.08f;
 
 /// True when the zone covers more than the guard share of the screen.
 inline bool exclusionZoneCoversScreen(const ExclusionZone& zone) {
@@ -127,34 +138,63 @@ inline int formatExclusionZones(const ExclusionZone* zones, int zoneCount, char*
     return written;
 }
 
-/// True when a detection's box centre sits strictly inside any zone. A box exactly on a zone's
-/// edge is outside it, so a target brushing the edge still aims — the same rule as the
-/// own-character zone. A screen of no size keeps everything.
-inline bool isInExclusionZone(const Detection& detection, const ExclusionZone* zones, int zoneCount,
-                              float screenWidth, float screenHeight) {
+/// True when a detection belongs to a zone and must be dropped. Two rules, either one drops it.
+///
+/// 1. Its box centre sits strictly inside a zone. A box exactly on a zone's edge is outside
+///    it, so a target brushing the edge still aims — the same rule as the own-character zone.
+/// 2. It is a head hanging over a zone's top edge: its bottom edge ends within
+///    kExclusionZoneHeadReach above the top edge, in the zone's column. The player's own head
+///    sits just above the rectangle drawn around their body, so the centre rule misses it —
+///    and a head is all the aim needs to lock onto the player, since the body below it is
+///    already dropped by the own-character rule. Only heads are caught here, because the aim
+///    locks onto bodies: dropping a head only moves the aim point to the body's own estimate,
+///    while dropping a body would lose a real enemy standing in the same place. A centred
+///    enemy's body is tall with its bottom far below the top edge, so it is never caught.
+///
+/// A screen of no size keeps everything.
+///
+/// Why there is no "the box overlaps the zone a lot" rule: for a rectangle, more than half the
+/// box's area inside a zone already means its centre is inside it, so such a rule adds
+/// nothing at a bar that is safe — and at a lower bar it eats a centred enemy, whose box
+/// overlaps the zone by about 46-48% (its centre sits ~72 px below the crosshair, just above
+/// a zone top drawn at the player's head). The head rule above is the one that catches the
+/// boxes the centre rule misses without touching a centred enemy.
+inline bool isInExclusionZone(const Detection& detection, ClassRole role, const ExclusionZone* zones,
+                              int zoneCount, float screenWidth, float screenHeight) {
     if (zones == nullptr || zoneCount <= 0 || screenWidth <= 0.0f || screenHeight <= 0.0f) {
         return false;
     }
     const float centreX = (detection.x + 0.5f * detection.width) / screenWidth;
     const float centreY = (detection.y + 0.5f * detection.height) / screenHeight;
+    const float bottomY = detection.y + detection.height;
     for (int i = 0; i < zoneCount; ++i) {
         if (centreX > zones[i].left && centreX < zones[i].right && centreY > zones[i].top &&
             centreY < zones[i].bottom) {
             return true;
         }
+        if (role == ClassRole::kHead) {
+            const float gap = zones[i].top * screenHeight - bottomY;
+            if (gap >= 0.0f && gap <= kExclusionZoneHeadReach * screenHeight && centreX > zones[i].left &&
+                centreX < zones[i].right) {
+                return true;
+            }
+        }
     }
     return false;
 }
 
-/// Drops the detections whose box centre sits in a zone, in place, and returns how many are left.
+/// Drops the detections that belong to a zone, in place, and returns how many are left.
 /// `droppedOut` counts how many were dropped, when given. A few comparisons per box: nothing
-/// here allocates or reads a picture.
+/// here allocates or reads a picture. `profile` says which class is a head, for the
+/// hanging-over-the-top rule.
 inline int filterExclusionZones(Detection* detections, int count, const ExclusionZone* zones, int zoneCount,
-                                float screenWidth, float screenHeight, int* droppedOut) {
+                                float screenWidth, float screenHeight, const ModelProfile& profile,
+                                int* droppedOut) {
     int kept = 0;
     int dropped = 0;
     for (int i = 0; i < count; ++i) {
-        if (isInExclusionZone(detections[i], zones, zoneCount, screenWidth, screenHeight)) {
+        if (isInExclusionZone(detections[i], profile.roleOf(detections[i].classId), zones, zoneCount, screenWidth,
+                              screenHeight)) {
             ++dropped;
             continue;
         }
