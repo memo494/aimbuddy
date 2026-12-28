@@ -1,0 +1,1 @@
+{"author":"AimBuddy","description":"General 3: YOLO26n trained on PUBG Mobile, 3 classes body/head/self, 256 px input. TFLite version of the published NCNN model, for the LiteRT GPU detector.","endToEnd":false,"inputSize":256,"normalizedCoordinates":false,"roles":["body","head","ignore"],"title":"AimBuddy General 3 (TFLite)","version":1}

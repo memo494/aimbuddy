@@ -1,0 +1,126 @@
+{
+  "generated": "2026-12-28",
+  "repo": "memo494/aimbuddy",
+  "branch": "chatgpt-handover-models",
+  "files": [
+    {
+      "path": "general3-v1/best.pt.b64",
+      "encoding": "base64",
+      "output": "general3-v1/best.pt",
+      "size": 5428286,
+      "sha256": "9f5bf7d72b6526ba22b533f5244be4cbf7dcf0032dd01ab543a41ae6af7d4771"
+    },
+    {
+      "path": "general3-v1/best.onnx.b64",
+      "encoding": "base64",
+      "output": "general3-v1/best.onnx",
+      "size": 9688555,
+      "sha256": "1d364d6d9960701d1a09d2fe747ca678402dbec7abded517e8f64bdedef1c042"
+    },
+    {
+      "path": "general3-v1/model-fp16.tflite.b64",
+      "encoding": "base64",
+      "output": "general3-v1/model-fp16.tflite",
+      "size": 4922196,
+      "sha256": "a9bda899e1e29d1fbdb677c6ef6c681f31afbad56a31ea523f36b937ae67760a"
+    },
+    {
+      "path": "general3-v1/model-fp32.tflite.b64",
+      "encoding": "base64",
+      "output": "general3-v1/model-fp32.tflite",
+      "size": 9677720,
+      "sha256": "17bfcc2912703fc5d5cb5274632c6c080e57127b13fba9eb320c4d34512550b1"
+    },
+    {
+      "path": "general3-v1/model.json",
+      "encoding": "plain",
+      "output": "general3-v1/model.json",
+      "size": 339,
+      "sha256": "9eed11f3c2f174a9fd6acc8b7eac2c5f6d59900a4ebfba24194bb3792bc4f052"
+    },
+    {
+      "path": "general3-v1/results.csv",
+      "encoding": "plain",
+      "output": "general3-v1/results.csv",
+      "size": 11503,
+      "sha256": "ec42a2d8fba731a6080919cea7808ab778bee70ecad3358e0ff35f8211b0fea5"
+    },
+    {
+      "path": "general3-v2-scoped/best.pt.b64",
+      "encoding": "base64",
+      "output": "general3-v2-scoped/best.pt",
+      "size": 5421886,
+      "sha256": "24457bbe2da7f917fa19d8e725c1ee4c4466d5801959b7314b879f1282afbb32"
+    },
+    {
+      "path": "general3-v2-scoped/ncnn-model.bin.b64",
+      "encoding": "base64",
+      "output": "general3-v2-scoped/ncnn-model.bin",
+      "size": 9577420,
+      "sha256": "6519858dfe41063ea476fe3882416fe7c71bc58675a74eac42b0b0479f4535e4"
+    },
+    {
+      "path": "general3-v2-scoped/ncnn-model.param",
+      "encoding": "plain",
+      "output": "general3-v2-scoped/ncnn-model.param",
+      "size": 26381,
+      "sha256": "4034f2c3527f624b7d762cf96471fd31bde06b0e87dbaf3efa6dc058c47bf8d2"
+    },
+    {
+      "path": "general3-v2-scoped/results.csv",
+      "encoding": "plain",
+      "output": "general3-v2-scoped/results.csv",
+      "size": 4062,
+      "sha256": "99592becbd989cdb9fa02a70fc6218eeac802bbd08474a66a8e343eac6548246"
+    },
+    {
+      "path": "general3-v2-scoped/pubg_test_scores.json",
+      "encoding": "plain",
+      "output": "general3-v2-scoped/pubg_test_scores.json",
+      "size": 2661,
+      "sha256": "531327a908c0fa4174c98e31d3cf651028f9160d122df6bb58035ce6fabdf764"
+    },
+    {
+      "path": "general4/best.pt.b64",
+      "encoding": "base64",
+      "output": "general4/best.pt",
+      "size": 5430014,
+      "sha256": "915a08993a05aee464456b47c7b8dfbaa255c017e0c6e970b41f6b3042687e18"
+    },
+    {
+      "path": "general4/ncnn-model.bin.b64",
+      "encoding": "base64",
+      "output": "general4/ncnn-model.bin",
+      "size": 9577420,
+      "sha256": "9073248c90f52e58393ec2c666fef83cb141c1fd08b6ea318e972d821d98ead0"
+    },
+    {
+      "path": "general4/ncnn-model.param",
+      "encoding": "plain",
+      "output": "general4/ncnn-model.param",
+      "size": 26381,
+      "sha256": "4034f2c3527f624b7d762cf96471fd31bde06b0e87dbaf3efa6dc058c47bf8d2"
+    },
+    {
+      "path": "general4/results.csv",
+      "encoding": "plain",
+      "output": "general4/results.csv",
+      "size": 9614,
+      "sha256": "9dd0c0f9ef312ced03ab45b6630027a0598fcfe6fc95e849253d815095d80c88"
+    },
+    {
+      "path": "general4/pubg_test_scores_ready.json",
+      "encoding": "plain",
+      "output": "general4/pubg_test_scores_ready.json",
+      "size": 2649,
+      "sha256": "ef49741dea9a541efa20140e38e8472a5c10e66c8b1603a5527f9960a1315c92"
+    },
+    {
+      "path": "general4/pubg_test_scores_squares.json",
+      "encoding": "plain",
+      "output": "general4/pubg_test_scores_squares.json",
+      "size": 2601,
+      "sha256": "4c2435baffb32d8689273d43bf805fcd1e68a17e6e2dcbac717f8b0ae3d22eff"
+    }
+  ]
+}
