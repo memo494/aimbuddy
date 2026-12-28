@@ -462,6 +462,9 @@ void AimLoop::logChanges(touch::protocol::State state) {
 
 void AimLoop::forgetFinger(int64_t nowNs) {
     lookWatch_.reset();
+    scopeButton_.reset();
+    scopeFromButton_ = false;
+    motion_->setScopedByButton(false);
     controller_.release();
     (void)controller_.step(nowNs, *tracker_, *profile_, PlayerInput());   // the lift has nowhere to go; this clears the state
     // The step above lifts the fire finger in the controller, but its output is discarded, so lift it here too.

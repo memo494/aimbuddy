@@ -87,6 +87,7 @@ private:
     int fd_ = -1;
     uint8_t received_[protocol::kPacketSize] = {};
     int receivedBytes_ = 0;
+    bool aimUpPending_ = false;  ///< A swipe must release the assist finger even if the send buffer was full.
 
     std::atomic<bool> connected_{false};
     std::atomic<bool> ready_{false};

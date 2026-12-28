@@ -201,7 +201,11 @@ GateMeasurement DetectionPipeline::chooseTfliteBackend(Processor processor) {
             m.agreement = tfliteOutputsAgree(probe, &m.agreementError) ? 1 : 0;
         }
     } else if (litertGpuDetector_ && litertGpuDetector_->isLoaded()) {
+        // Discard an incompatible model before Automatic can time it again later.
+        litertGpuDetector_.reset();
+        tfliteVerdict_ = {false, "LiteRT tensor dimensions differ from TFLite CPU"};
         LOGI("LiteRT output shape differs from TFLite CPU; TFLite CPU stays");
+        return m;
     }
     tfliteVerdict_ = decideBackend(processor, m, kLiteRtMustBeFasterBy);
     useLitertGpu_ = tfliteVerdict_.useGpu;
@@ -288,7 +292,7 @@ bool DetectionPipeline::tfliteOutputsAgree(const RoiFrame& probe, float* error) 
     }
     const std::vector<float>& cpuOut = tfliteDetector_->rawOutput();
     const std::vector<float>& litertOut = litertGpuDetector_->rawOutput();
-    return outputsAgree(cpuOut.data(), litertOut.data(), static_cast<int>(cpuOut.size()), error);
+    return outputsAgree(cpuOut, litertOut, error);
 }
 
 void DetectionPipeline::maybeRetimeGate(int64_t nowNs) {
@@ -430,6 +434,7 @@ void DetectionPipeline::start() {
     if (isRunning() || !canStart()) {
         return;
     }
+    capture_.setScoped(false);
     capture_.mailbox().reopen();
     tracker_.reset();
     {

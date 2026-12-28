@@ -347,6 +347,7 @@ private fun DetectionGroup(settings: SettingsView, actions: SettingsActions) {
 @Composable
 private fun AimGroup(settings: SettingsView, actions: SettingsActions) {
     Group(title = stringResource(R.string.settings_aim), footer = stringResource(R.string.s_aim_footer)) {
+        toggleRow("touchPriority", R.string.s_touch_priority, true, settings, actions, subtitle = R.string.s_touch_priority_subtitle)
         row {
             SegmentedRow(
                 title = stringResource(R.string.s_aim_at),

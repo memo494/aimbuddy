@@ -28,7 +28,7 @@ struct TensorView {
     TensorType type = TensorType::kFloat32;
     size_t elements = 0;
     int rank = 0;
-    int dims[4] = {};
+    std::array<int, 4> dims{};
     float scale = 0.0f;
     int zeroPoint = 0;
 };
@@ -54,7 +54,7 @@ const char* typeName(TensorType type) {
     return "unsupported";
 }
 
-bool tensorView(const TfLiteTensor* tensor, bool quantized, TensorView* view, std::string* error) {
+bool tensorView(const TfLiteTensor* tensor, TensorView* view, std::string* error) {
     if (tensor == nullptr) {
         *error = "The model has a missing input or output tensor";
         return false;
@@ -85,13 +85,15 @@ bool tensorView(const TfLiteTensor* tensor, bool quantized, TensorView* view, st
         elements *= static_cast<size_t>(dimension);
     }
     view->elements = elements;
-    const TfLiteQuantizationParams quantization = TfLiteTensorQuantizationParams(tensor);
-    view->scale = quantization.scale;
-    view->zeroPoint = quantization.zero_point;
-    if (quantized && (!(view->scale > 0.0f) || !std::isfinite(view->scale))) {
-        *error = std::string("A quantized ") + typeName(view->type) +
-                 " tensor has a missing or invalid scale. Re-export it with per-tensor quantization.";
-        return false;
+    if (view->type == TensorType::kInt8 || view->type == TensorType::kUInt8) {
+        const TfLiteQuantizationParams quantization = TfLiteTensorQuantizationParams(tensor);
+        view->scale = quantization.scale;
+        view->zeroPoint = quantization.zero_point;
+        if (!(view->scale > 0.0f) || !std::isfinite(view->scale)) {
+            *error = std::string("A quantized ") + typeName(view->type) +
+                     " tensor has a missing or invalid scale. Re-export it with per-tensor quantization.";
+            return false;
+        }
     }
     const size_t elementSize = view->type == TensorType::kFloat32 ? sizeof(float) :
                                view->type == TensorType::kFloat16 ? sizeof(uint16_t) : sizeof(uint8_t);
@@ -114,13 +116,6 @@ bool detectionShape(const TensorView& view, int* rows, int* cols) {
     }
     return *rows > 0 && *cols >= 5 &&
            static_cast<size_t>(*rows) * static_cast<size_t>(*cols) <= kMaximumOutputElements;
-}
-
-bool smartShape(const TensorView& view, int* grid, int* channels) {
-    if (view.rank != 4 || view.dims[0] != 1 || view.dims[1] != view.dims[2]) return false;
-    *grid = view.dims[1];
-    *channels = view.dims[3];
-    return true;
 }
 
 }  // namespace
@@ -179,10 +174,8 @@ bool TFLiteDetector::load(const char* modelPath, const ModelProfile& profile) {
 
 bool TFLiteDetector::prepareInput() {
     if (TfLiteInterpreterGetInputTensorCount(interpreter_) != 1) return fail("The TFLite model must have exactly one input tensor");
-    input_ = TfLiteInterpreterGetInputTensor(interpreter_, 0);
     TensorView view;
-    if (!tensorView(input_, TfLiteTensorType(input_) != kTfLiteFloat32 && TfLiteTensorType(input_) != kTfLiteFloat16,
-                    &view, &error_)) {
+    if (!tensorView(TfLiteInterpreterGetInputTensor(interpreter_, 0), &view, &error_)) {
         return fail("Invalid TFLite input: " + error_);
     }
     if (view.rank != 4 || view.dims[0] != 1) {
@@ -198,9 +191,7 @@ bool TFLiteDetector::prepareInput() {
     if (inputSize_ < kMinimumInputSize || inputSize_ > kMaximumInputSize) {
         return fail("The TFLite input side must be between 32 and 2048 pixels");
     }
-    inputType_ = view.type;
-    inputScale_ = view.scale;
-    inputZeroPoint_ = view.zeroPoint;
+    inputLayout_ = {view.type, view.dims};
     const size_t count = static_cast<size_t>(inputSize_) * inputSize_ * 3;
     if (count > SIZE_MAX / sizeof(float)) return fail("The TFLite input is too large");
     try {
@@ -216,33 +207,26 @@ bool TFLiteDetector::prepareOutputs() {
     if (count != 1 && count != kSmartOutputCount) {
         return fail("The model must have one detection output or the six supported EdgeFirst YOLO outputs");
     }
+    smart_ = count == kSmartOutputCount;
     try {
         outputs_.resize(count);
         for (int i = 0; i < count; ++i) {
             const TfLiteTensor* tensor = TfLiteInterpreterGetOutputTensor(interpreter_, i);
             TensorView view;
-            if (!tensorView(tensor, TfLiteTensorType(tensor) != kTfLiteFloat32 && TfLiteTensorType(tensor) != kTfLiteFloat16,
-                            &view, &error_)) {
+            if (!tensorView(tensor, &view, &error_)) {
                 return fail("Invalid TFLite output " + std::to_string(i) + ": " + error_);
             }
-            outputs_[i].tensor = tensor;
-            outputs_[i].type = view.type;
-            outputs_[i].scale = view.scale;
-            outputs_[i].zeroPoint = view.zeroPoint;
-            outputs_[i].values.resize(view.elements);
+            outputs_[i].layout = {view.type, view.dims};
+            if (smart_) {
+                outputs_[i].values.resize(view.elements);
+            } else if (!detectionShape(view, &outputRows_, &outputCols_)) {
+                return fail("The detection output must have shape [rows,columns] or [1,rows,columns], but is " + shapeString(view));
+            }
         }
     } catch (const std::bad_alloc&) {
         return fail("Not enough memory for TFLite output buffers");
     }
-    if (count == 1) {
-        TensorView view;
-        std::string error;
-        if (!tensorView(outputs_[0].tensor, false, &view, &error) ||
-            !detectionShape(view, &outputRows_, &outputCols_)) {
-            return fail("The detection output must have shape [rows,columns] or [1,rows,columns], but is " + shapeString(view));
-        }
-    } else {
-        smart_ = true;
+    if (smart_) {
         if (!prepareSmartOutputs()) return false;
         int anchors = 0;
         for (const SmartScale& scale : smartScales_) anchors += scale.grid * scale.grid;
@@ -267,12 +251,9 @@ bool TFLiteDetector::prepareSmartOutputs() {
             const int grid = inputSize_ / stride;
             SmartScale scale{stride, grid, -1, -1};
             for (int i = 0; i < static_cast<int>(outputs_.size()); ++i) {
-                TensorView view;
-                std::string error;
-                if (!tensorView(outputs_[i].tensor, false, &view, &error)) return fail(error);
-                int candidateGrid = 0;
-                int channels = 0;
-                if (!smartShape(view, &candidateGrid, &channels) || candidateGrid != grid) continue;
+                const auto& dims = outputs_[i].layout.dims;
+                if (dims[0] != 1 || dims[1] != grid || dims[2] != grid) continue;
+                const int channels = dims[3];
                 if (channels == kSmartDflChannels && scale.boxes < 0) scale.boxes = i;
                 if (channels == kSmartClassCount && scale.scores < 0) scale.scores = i;
             }
@@ -299,8 +280,14 @@ bool TFLiteDetector::resize(const uint8_t* rgba, int side, int stride) {
         if (!resizer_.configure(side, inputSize_)) return fail("Not enough memory to prepare the image resize map");
         resizer_.resize(rgba, stride, rgb_.data());
     }
-    if (!rgbToTensor(rgb_.data(), static_cast<size_t>(inputSize_) * inputSize_, inputType_, inputScale_, inputZeroPoint_,
-                     inputChannelsFirst_, TfLiteTensorData(input_))) {
+    TfLiteTensor* input = TfLiteInterpreterGetInputTensor(interpreter_, 0);
+    TensorView view;
+    if (!tensorView(input, &view, &error_)) return fail("Invalid TFLite input: " + error_);
+    if (view.type != inputLayout_.type || view.dims != inputLayout_.dims) {
+        return fail("The TFLite input changed type or shape; fixed-shape exports are required");
+    }
+    if (!rgbToTensor(rgb_.data(), static_cast<size_t>(inputSize_) * inputSize_, view.type, view.scale, view.zeroPoint,
+                     inputChannelsFirst_, TfLiteTensorData(input))) {
         return fail("Could not prepare the TFLite input tensor");
     }
     return true;
@@ -311,16 +298,16 @@ bool TFLiteDetector::invoke() {
 }
 
 bool TFLiteDetector::readOutputs() {
-    for (Output& output : outputs_) {
+    for (size_t i = 0; i < outputs_.size(); ++i) {
+        Output& output = outputs_[i];
+        const TfLiteTensor* tensor = TfLiteInterpreterGetOutputTensor(interpreter_, static_cast<int>(i));
         TensorView view;
-        std::string error;
-        if (!tensorView(output.tensor, output.type == TensorType::kInt8 || output.type == TensorType::kUInt8,
-                        &view, &error) || view.elements != output.values.size()) {
-            return fail("The TFLite output changed shape after warm-up; fixed-shape exports are required");
+        if (!tensorView(tensor, &view, &error_)) return fail("Invalid TFLite output " + std::to_string(i) + ": " + error_);
+        if (view.type != output.layout.type || view.dims != output.layout.dims) {
+            return fail("The TFLite output changed type or shape; fixed-shape exports are required");
         }
         float* destination = smart_ ? output.values.data() : output_.data();
-        if (!tensorToFloat(TfLiteTensorData(output.tensor), output.type, output.values.size(), output.scale,
-                           output.zeroPoint, destination)) {
+        if (!tensorToFloat(TfLiteTensorData(tensor), view.type, view.elements, view.scale, view.zeroPoint, destination)) {
             return fail("Could not read a TFLite output tensor");
         }
     }
@@ -346,7 +333,6 @@ void TFLiteDetector::unload() {
     delegate_ = nullptr;
     options_ = nullptr;
     model_ = nullptr;
-    input_ = nullptr;
     rgb_.clear();
     resizer_.clear();
     outputs_.clear();

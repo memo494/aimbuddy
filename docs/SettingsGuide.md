@@ -1,6 +1,6 @@
 # Settings guide
 
-Every setting AimBuddy has, what it does, and what to try when something is off. Most settings are on the Settings screen of the app and in the in-game menu, which opens from the round button over the game (or from the notification's Menu button), and a change in either shows in both. A few are in one place only: the touch area's visibility and opacity are in the in-game menu, and Touch access, Calibrate automatically, Appearance, Accent color and the update settings are in the app. A change takes effect at once.
+Every setting AimBuddy has, what it does, and what to try when something is off. Most settings are on the Settings screen of the app and in the in-game menu, which opens from the round button over the game (or from the notification's Menu button), and a change in either shows in both. A few are in one place only: the touch area's visibility and opacity are in the in-game menu, and Touch access, Prioritize my swipes, Calibrate automatically, Appearance, Accent color and the update settings are in the app. A change takes effect at once.
 
 Where the settings are kept, and the limits each value is held to, are in `app/src/main/cpp/settings/settings.h` and `settings_store.cpp`.
 
@@ -51,6 +51,7 @@ The assist starts off every time AimBuddy runs, because it moves the aim by itse
 |---------|---------|--------------|
 | Aim at | Head | Which part of a target to steer towards: head, chest or centre. When the model detects heads, a head is aimed at exactly. Otherwise the point is worked out from the shape of the visible box: near the top for a figure seen head to foot, nearer the middle for one that is partly hidden. |
 | Strength | 60% | How quickly the aim closes on a target. Higher closes faster and can overshoot; lower is calmer. |
+| Prioritize my swipes | On | In the app's Settings. A swipe starting on the same half of the screen as the touch area pauses aiming and automatic fire until the motion settles. A resting thumb or a joystick drag starting on the other half leaves the assist active. Turn this off to keep some assistance during swipes. |
 | Reach | 220 px | Targets farther than this from the crosshair are left alone. |
 | Target pick | Crosshair | Which target to take when there are several: the one nearest the crosshair, the biggest, or the one the detector is surest of. The assist keeps the target it has until a better one is clearly better, so it does not hop between two that are almost equally good. |
 | Once on target | Keep following | What the assist does when the crosshair is on a target. Keep following stays with it: it follows the target as it moves and brings the crosshair back if it drifts off. One correction lifts the finger after the crosshair has stayed on the target for a moment and leaves the aiming to you; it makes another correction only for the next target, or for the same one after it left the reach and came back. |
@@ -78,6 +79,10 @@ The trigger never fires at a target that is not yet confirmed, at a decoy, or wh
 ## Game camera
 
 How far the view turns for each pixel the assist's finger moves, and how long the game takes to react, differ a lot between games and sensitivity settings. AimBuddy measures both while you play.
+
+Automatic calibration keeps two estimates, one for hipfire and one shared by all sights. The sensitivity here is measured in screen pixels per pixel of finger travel. PUBG Mobile's Camera and ADS percentages use different units. AimBuddy does not read those settings or control the game's gyroscope.
+
+For a touch setup, place the touch area on the camera side, away from the joystick and buttons. Use the Aim tab's Scope section to mark the scope button and match Tap or Hold to the game. This helps with sights such as a red dot that are hard to recognise from the picture. With **Prioritize my swipes** on, the camera still tracks scene motion during a manual swipe but leaves those frames out of sensitivity calibration.
 
 | Setting | Default | What it does |
 |---------|---------|--------------|

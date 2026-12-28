@@ -169,3 +169,35 @@ TEST(where_the_two_buttons_overlap_the_nearer_one_takes_the_finger) {
     CHECK(fingers.activity().fireHeld);
     CHECK(!fingers.activity().scopeHeld);
 }
+
+TEST(motion_reports_follow_a_120_hz_display_and_contact_changes_do_not_wait) {
+    PlayerFingers fingers;
+    PlayerFingers::Finger finger{1, 1770.0f, 400.0f};
+    CHECK(!fingers.reportDue(1000 * kMs, 0));
+    CHECK(fingers.reportDue(1000 * kMs, 1));
+    fingers.update(1000 * kMs, &finger, 1, 2712.0f);
+    CHECK(!fingers.reportDue(1002 * kMs, 1));  // 480 Hz touch samples
+    CHECK(fingers.reportDue(1002 * kMs, 2));
+    CHECK(fingers.reportDue(1002 * kMs, 0));
+    CHECK(fingers.reportDue(1008 * kMs, 1));
+    fingers.update(1008 * kMs, &finger, 1, 2712.0f);
+    CHECK(!fingers.reportDue(1009 * kMs, 1));
+    fingers.reset();
+    CHECK(fingers.reportDue(1010 * kMs, 1));
+}
+
+TEST(a_swipe_that_crosses_the_middle_keeps_its_original_side) {
+    PlayerFingers fingers;
+    PlayerFingers::Finger finger{1, 1400.0f, 500.0f};
+    fingers.update(1000 * kMs, &finger, 1, 2712.0f);
+    finger.x = 1300.0f;
+    fingers.update(1010 * kMs, &finger, 1, 2712.0f);
+    CHECK(fingers.activity().rightPxS > 0.0f);
+    CHECK(fingers.activity().leftPxS == 0.0f);
+    fingers.update(1020 * kMs, nullptr, 0, 2712.0f);
+    fingers.update(1030 * kMs, &finger, 1, 2712.0f);
+    finger.x = 1400.0f;
+    fingers.update(1040 * kMs, &finger, 1, 2712.0f);
+    CHECK(fingers.activity().leftPxS > 0.0f);
+    CHECK(fingers.activity().rightPxS == 0.0f);
+}

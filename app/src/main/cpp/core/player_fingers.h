@@ -48,6 +48,9 @@ public:
     /// The same for the game's scope (ADS) button.
     void setScopeZone(float x, float y, float radiusPx);
 
+    /// Contact changes are urgent. Limit movement reports to the controller's 8 ms cadence.
+    bool reportDue(int64_t nowNs, int count) const;
+
     /// Takes the fingers that are on the screen at `nowNs` (steady clock). `displayWidth` tells which half a finger is on.
     void update(int64_t nowNs, const Finger* fingers, int count, float displayWidth);
 
@@ -65,6 +68,7 @@ private:
         int64_t sinceNs = 0;
         float speedPxS = 0.0f;
         bool onFire = false;   ///< The finger came down on the fire button. Kept while it stays down, even dragged off it.
+        bool left = false;     ///< The half where the drag began, even after it crosses the middle.
         bool onScope = false;  ///< The finger came down on the scope button.
     };
 
@@ -73,6 +77,7 @@ private:
 
     std::array<Track, kMaxFingers> tracks_{};
     int trackCount_ = 0;
+    int64_t lastReportNs_ = 0;
     Activity activity_;
     float fireX_ = 0.0f;
     float fireY_ = 0.0f;

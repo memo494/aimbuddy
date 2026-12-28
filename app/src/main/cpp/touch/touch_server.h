@@ -139,7 +139,6 @@ private:
     std::unique_ptr<TouchMux> mux_;        ///< Merges the screen and the two extra fingers while it is.
 
     PlayerFingers player_;                 ///< How fast the player's own fingers move, for the app to hear of.
-    bool playerWasDown_ = false;           ///< A finger was down at the last report, so one more is owed when the last lifts.
 
     std::vector<int> keyFds_;
     bool volumeUpHeld_ = false;

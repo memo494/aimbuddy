@@ -1,6 +1,8 @@
 #ifndef AIMBUDDY_CORE_OUTPUT_AGREEMENT_H
 #define AIMBUDDY_CORE_OUTPUT_AGREEMENT_H
 
+#include <vector>
+
 namespace aimbuddy {
 
 /// The share of the CPU's range of values a rank may differ by before the two outputs are said to disagree.
@@ -20,6 +22,9 @@ constexpr float kOutputAgreementTolerance = 0.05f;
  * kOutputAgreementTolerance.
  */
 bool outputsAgree(const float* cpu, const float* gpu, int count, float* error = nullptr);
+
+/// Independently allocated outputs must have the same length before either is read.
+bool outputsAgree(const std::vector<float>& cpu, const std::vector<float>& gpu, float* error = nullptr);
 
 /**
  * One value, 0 to 1, of the picture the two processors are given: blocks of 16 by 16 pixels, each a colour

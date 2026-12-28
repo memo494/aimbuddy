@@ -35,6 +35,7 @@ struct AimSettings {
     float fovRadiusPx = 220.0f;         ///< Targets further than this from the crosshair are left alone.
     int priority = 0;                   ///< Which target to prefer: 0 closest to the crosshair, 1 biggest, 2 most certain.
     float yieldWhileLooking = 0.4f;     ///< Fraction of the assist kept while the player is steering themselves (at full steering).
+    bool touchPriority = true;         ///< A deliberate swipe takes over completely instead of reducing the pull.
     AfterLanding afterLanding = AfterLanding::kKeepFollowing;
 
     /// Sets how readily the lock moves to another target: the two numbers above, for a player's choice.

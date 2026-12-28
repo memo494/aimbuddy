@@ -97,6 +97,16 @@ TEST(nothing_to_compare_is_a_disagreement) {
     CHECK(!outputsAgree(&one, nullptr, 1));
 }
 
+TEST(independent_outputs_must_match_in_length_even_when_the_prefix_agrees) {
+    const std::vector<float> full{1.f, 2.f, 3.f, 4.f};
+    const std::vector<float> shorter{1.f, 2.f, 3.f};
+    float error = 1.0f;
+    CHECK(!outputsAgree(full, shorter, &error));
+    CHECK(error == 0.0f);
+    CHECK(!outputsAgree(shorter, full));
+    CHECK(outputsAgree(full, full));
+}
+
 TEST(the_picture_both_processors_are_given_is_the_same_every_time_and_in_range) {
     int different = 0;
     for (int y = 0; y < 64; y += 16) {

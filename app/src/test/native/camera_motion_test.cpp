@@ -761,3 +761,38 @@ TEST(camera_motion_keeps_the_delay_through_a_gain_step_reset) {
     CHECK_NEAR(motion.response().gainX, 0.75, 0.2);
     CHECK_NEAR(motion.response().delayS, 0.05, 0.008);
 }
+
+TEST(manual_turns_are_tracked_without_teaching_the_scoped_sensitivity) {
+    CameraMotion motion;
+    motion.setPrior({1.5f, 1.5f, 0.05f, false}, true);
+    motion.setScopedByButton(true);
+    int64_t nowNs = 100 * kMs;
+    int frame = 0;
+    testing::Random random(123);
+    for (int i = 0; i < 100; ++i) {
+        motion.noteManualTurn(nowNs + 16 * kMs);
+        feedGain(motion, 4.0f, 0.0f, 1, nowNs, frame, random);
+    }
+    CHECK(motion.measuredUntilNs() == nowNs);
+    CHECK(!motion.hasLearned());
+    CHECK_NEAR(motion.response().gainX, 1.5, 1e-6);
+    feedGain(motion, 2.0f, 0.05f, 180, nowNs, frame, random);
+    CHECK(motion.hasLearned());
+    CHECK_NEAR(motion.response().gainX, 2.0, 0.2);
+}
+
+TEST(restart_forgets_both_scope_signals_but_keeps_each_calibration) {
+    CameraMotion motion;
+    motion.seed({1.5f, 1.5f, 0.05f, false}, 0.8f);
+    motion.seedScoped({3.0f, 3.0f, 0.08f, false}, 0.8f);
+    motion.setScoped(true);
+    motion.setScopedByButton(true);
+    motion.clear();
+    CHECK(!motion.isScoped());
+    motion.setScopedByButton(false);
+    CHECK(!motion.isScoped());
+    motion.setScoped(false);
+    CHECK_NEAR(motion.response().gainX, 1.5, 1e-6);
+    motion.setScoped(true);
+    CHECK_NEAR(motion.response().gainX, 3.0, 1e-6);
+}

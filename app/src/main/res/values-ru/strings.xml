@@ -181,6 +181,8 @@
     <string name="s_chest">Грудь</string>
     <string name="s_centre">Центр</string>
     <string name="s_strength">Сила</string>
+    <string name="s_touch_priority">Приоритет моих движений</string>
+    <string name="s_touch_priority_subtitle">Приостановить помощь в прицеливании и автоогонь, когда вы ведёте пальцем на стороне области касания. Джойстик на другой стороне не мешает.</string>
     <string name="s_recoil_control_scoped">Контроль отдачи в прицеле</string>
     <string name="s_recoil_auto_learn">Учиться отдаче по очередям</string>
     <string name="s_recoil_auto_learn_subtitle">Пока вы стреляете по цели, оба значения отдачи выше подстраиваются сами. Ручное изменение ползунка задаёт новую отправную точку.</string>

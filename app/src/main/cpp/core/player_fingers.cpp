@@ -8,7 +8,9 @@ namespace aimbuddy::touch {
 namespace {
 
 /// Time constant of the smoothing of a finger's speed: it follows a change within about two of these.
-constexpr float kSmoothingS = 0.05f;
+constexpr float kRiseS = 0.020f;
+constexpr float kFallS = 0.050f;
+constexpr int64_t kReportIntervalNs = 8'000'000;
 
 constexpr float kSecondsPerNs = 1e-9f;
 
@@ -16,6 +18,7 @@ constexpr float kSecondsPerNs = 1e-9f;
 
 void PlayerFingers::reset() {
     trackCount_ = 0;
+    lastReportNs_ = 0;
     activity_ = Activity();
 }
 
@@ -55,11 +58,17 @@ PlayerFingers::Track PlayerFingers::advance(const Track& before, const Finger& f
     track.x = finger.x;
     track.y = finger.y;
     track.sinceNs = nowNs;
-    track.speedPxS = before.speedPxS + (instantPxS - before.speedPxS) * (1.0f - std::exp(-seconds / kSmoothingS));
+    const float smoothingS = instantPxS > before.speedPxS ? kRiseS : kFallS;
+    track.speedPxS = before.speedPxS + (instantPxS - before.speedPxS) * (1.0f - std::exp(-seconds / smoothingS));
     return track;
 }
 
+bool PlayerFingers::reportDue(int64_t nowNs, int count) const {
+    return count != trackCount_ || (count > 0 && nowNs - lastReportNs_ >= kReportIntervalNs);
+}
+
 void PlayerFingers::update(int64_t nowNs, const Finger* fingers, int count, float displayWidth) {
+    lastReportNs_ = nowNs;
     std::array<Track, kMaxFingers> next{};
     int nextCount = 0;
     for (int i = 0; i < count && nextCount < kMaxFingers; ++i) {
@@ -82,7 +91,7 @@ void PlayerFingers::update(int64_t nowNs, const Finger* fingers, int count, floa
             if (onScope) {
                 ++scopePresses_;
             }
-            next[nextCount++] = Track{finger.id, finger.x, finger.y, nowNs, 0.0f, onFire, onScope};
+            next[nextCount++] = Track{finger.id, finger.x, finger.y, nowNs, 0.0f, onFire, finger.x < displayWidth * 0.5f, onScope};
         }
     }
     tracks_ = next;
@@ -95,7 +104,7 @@ void PlayerFingers::update(int64_t nowNs, const Finger* fingers, int count, floa
         // A fire finger dragged across the screen turns the camera in PUBG, so it still counts for speed.
         activity_.fireHeld = activity_.fireHeld || tracks_[t].onFire;
         activity_.scopeHeld = activity_.scopeHeld || tracks_[t].onScope;
-        float& quickest = tracks_[t].x < displayWidth * 0.5f ? activity_.leftPxS : activity_.rightPxS;
+        float& quickest = tracks_[t].left ? activity_.leftPxS : activity_.rightPxS;
         quickest = std::max(quickest, tracks_[t].speedPxS);
     }
 }

@@ -63,6 +63,7 @@ struct Settings {
     bool assistEnabled = false;
     int aimZone = 0;                      ///< Part of a target to steer towards: 0 head, 1 chest, 2 centre.
     float aimStrength = 0.6f;             ///< 0 to 1: how quickly the aim closes on a target.
+    bool touchPriority = true;            ///< Lift the extra fingers while the player turns the camera by hand.
     float aimFovRadius = 220.0f;          ///< Targets further than this from the crosshair are left alone.
     int aimPriority = 0;                  ///< Which target to prefer: 0 closest to the crosshair, 1 biggest, 2 most certain.
     int aimAfterLanding = 0;              ///< Once on a target: 0 keep following it, 1 one correction and then leave it to the player.

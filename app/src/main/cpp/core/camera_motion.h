@@ -96,6 +96,9 @@ public:
     };
     LearnedResponses learnedResponses() const;
 
+    /// Keep the observed slide for tracking, but do not learn sensitivity from the player's own swipe.
+    void noteManualTurn(int64_t nowNs) { manualThroughNs_.store(nowNs, std::memory_order_relaxed); }
+
     /// Notes that the assist moved its finger by (dx, dy) pixels, evenly between sentNs and sentNs + spreadNs.
     void recordFinger(int64_t sentNs, int64_t spreadNs, float dx, float dy);
 
@@ -139,7 +142,7 @@ public:
 
     void shiftBetween(int64_t fromNs, int64_t toNs, float* dx, float* dy) const override;
 
-    /// Forgets the recorded moves and measurements; what was learned about the response stays.
+    /// Starts unscoped with a fresh motion history. Both learned responses stay.
     void clear();
 
 private:
@@ -173,6 +176,7 @@ private:
     static void seedState(State& state, const CameraResponse& earlier, float confidence, bool invertY);
 
     mutable std::mutex mutex_;
+    std::atomic<int64_t> manualThroughNs_{0};
     FingerLog fingers_;
     MeasuredMotion measured_;
 

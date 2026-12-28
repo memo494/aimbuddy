@@ -4,6 +4,7 @@
 #include <limits>
 #include <memory>
 
+#include "core/look_watch.h"
 #include "simulated_game.h"
 #include "test_harness.h"
 
@@ -337,6 +338,7 @@ TEST(aim_closes_more_gently_while_the_player_steers) {
     // own finger is steering the camera, the less of the gap the assist closes in that step.
     const auto firstMove = [](float steering) {
         AimSettings settings = baseSettings();
+        settings.touchPriority = false;   // legacy mode still helps during a swipe
         settings.zone = AimZone::kCenter;
         CameraMotion motion;
         AimController controller(settings, &motion);
@@ -995,6 +997,39 @@ struct TriggerRig {
 };
 
 }  // namespace
+
+TEST(manual_swipe_lifts_both_fingers_and_requires_a_fresh_lock) {
+    TriggerRig rig;
+    rig.controller->setCrosshair(1188.0f, 468.0f);  // in the fire zone, outside the dead zone
+    CHECK(rig.step(100, 26).downs == 1);
+    CHECK(rig.controller->isTouching());
+
+    // Landscape POCO X7 Pro. A joystick drag and a resting thumb must leave the assist alone.
+    touch::PlayerFingers fingers;
+    LookWatch look;
+    touch::PlayerFingers::Finger contacts[] = {{1, 400.0f, 850.0f}, {2, 2000.0f, 660.0f}};
+    const auto steering = [&](int64_t ms) {
+        fingers.update(ms * kMs, contacts, 2, 2712.0f);
+        return look.update(ms * kMs, fingers.activity(), ms * kMs, 1900.0f, 2712.0f, 1220.0f);
+    };
+    CHECK(steering(284) == 0.0f);
+    contacts[0].x += 12.0f;
+    CHECK(steering(292) == 0.0f);
+    contacts[1].x += 3.0f;
+    PlayerInput manual;
+    manual.steering = steering(300);
+    CHECK(manual.steering > 0.25f);
+    const AimOutput lift = rig.controller->step(308 * kMs, rig.tracker, rig.profile, manual);
+    CHECK(lift.action == AimAction::kTouchUp);
+    CHECK(lift.trigger == TriggerAction::kFireUp);
+    CHECK(!rig.controller->telemetry().touching);
+    CHECK(rig.controller->lockedTrackId() == -1);
+    CHECK(rig.step(316, 30, manual).downs == 0);
+    CHECK(!rig.controller->isTouching());
+    CHECK(rig.step(556, 4).downs == 0);
+    CHECK(rig.controller->isTouching());
+    CHECK(rig.step(588, 8).downs == 1);
+}
 
 TEST(trigger_fires_after_the_hold_time_on_a_locked_target) {
     TriggerRig rig;

@@ -203,6 +203,23 @@ TEST(tflite_resize_reuses_the_same_ncnn_sampling_with_padded_rows) {
     }
 }
 
+TEST(tflite_same_size_copy_skips_alpha_and_padding_across_region_changes) {
+    const uint8_t rgba[] = {1, 2, 3, 255, 4, 5, 6, 123, 0, 0, 0, 0,
+                            7, 8, 9, 0, 10, 11, 12, 45, 0, 0, 0, 0};
+    RgbResizer resizer;
+    CHECK(!resizer.configure(0, 0));
+    for (int pass = 0; pass < 2; ++pass) {
+        uint8_t rgb[27] = {};
+        CHECK(resizer.configure(2, 2));
+        resizer.resize(rgba, 12, rgb);
+        for (int i = 0; i < 12; ++i) CHECK(rgb[i] == i + 1);
+        CHECK(rgb[12] == 0);
+        CHECK(resizer.configure(2, 3));
+        resizer.resize(rgba, 12, rgb);
+        CHECK(rgb[0] == 1 && rgb[26] == 12);
+    }
+}
+
 TEST(tflite_quantized_tensors_decode_in_both_yolo_layouts) {
     const float scale = 1.0f;
     auto quantize = [scale](const std::vector<float>& values, std::vector<uint8_t>* output) {

@@ -160,6 +160,7 @@ void TouchLink::disconnect() {
 }
 
 void TouchLink::closeLocked() {
+    aimUpPending_ = false;
     if (fd_ >= 0) {
         ::close(fd_);
         fd_ = -1;
@@ -180,8 +181,9 @@ bool TouchLink::sendLocked(const RequestPacket& packet) {
         lastSendNs_.store(steadyNowNs(), std::memory_order_release);
         return true;
     }
-    if (n < 0 && errno != EAGAIN && errno != EINTR) {
-        closeLocked();   // the helper is gone
+    if (n >= 0 || (errno != EAGAIN && errno != EINTR)) {
+        // A short write leaves a partial packet on the stream. Closing also releases the screen.
+        closeLocked();
     }
     return false;
 }
@@ -203,7 +205,9 @@ void TouchLink::release() {
 
 void TouchLink::aimDown(float x, float y) {
     std::lock_guard<std::mutex> lock(mutex_);
-    sendLocked(makeAimRequest(Request::kAimDown, x, y));
+    if (sendLocked(makeAimRequest(Request::kAimDown, x, y))) {
+        aimUpPending_ = false;  // the helper lifts the previous finger before a fresh down
+    }
 }
 
 void TouchLink::aimMove(float x, float y) {
@@ -213,7 +217,7 @@ void TouchLink::aimMove(float x, float y) {
 
 void TouchLink::aimUp() {
     std::lock_guard<std::mutex> lock(mutex_);
-    sendLocked(makeRequest(Request::kAimUp));
+    aimUpPending_ = !sendLocked(makeRequest(Request::kAimUp)) && fd_ >= 0;
 }
 
 bool TouchLink::fireDown(float x, float y) {
@@ -243,6 +247,9 @@ void TouchLink::ping() {
 
 void TouchLink::pollReports() {
     std::lock_guard<std::mutex> lock(mutex_);
+    if (aimUpPending_ && sendLocked(makeRequest(Request::kAimUp))) {
+        aimUpPending_ = false;
+    }
     while (fd_ >= 0) {
         const ssize_t n = ::recv(fd_, received_ + receivedBytes_,
                                  static_cast<size_t>(kPacketSize - receivedBytes_), MSG_DONTWAIT);

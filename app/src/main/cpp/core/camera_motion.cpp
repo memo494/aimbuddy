@@ -237,7 +237,8 @@ void CameraMotion::addMeasurement(int64_t fromNs, int64_t toNs, float dx, float 
         return;
     }
     measured_.add(fromNs, toNs, dx, dy);
-    if (!learn_) {
+    // A delayed frame may still include a manual turn even after the thumb lifted.
+    if (!learn_ || fromNs < manualThroughNs_.load(std::memory_order_relaxed)) {
         return;
     }
     // The sample teaches the state in use: hipfire measurements never move the scoped gain,
@@ -457,6 +458,10 @@ void CameraMotion::playerMomentum(int64_t seenUntilNs, int64_t fromNs, int64_t t
 
 void CameraMotion::clear() {
     std::lock_guard<std::mutex> lock(mutex_);
+    scopedByProbe_ = false;
+    scopedByButton_ = false;
+    active_ = 0;
+    manualThroughNs_.store(0, std::memory_order_relaxed);
     fingers_.clear();
     measured_.clear();
     for (State& state : states_) {

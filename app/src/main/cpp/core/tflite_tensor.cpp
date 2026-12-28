@@ -198,8 +198,13 @@ float sigmoid(float value) {
 }  // namespace
 
 bool RgbResizer::configure(int sourceSide, int targetSide) {
-    if (sourceSide == sourceSide_ && targetSide == targetSide_) return true;
     if (sourceSide < 2 || targetSide <= 0) return false;
+    if (sourceSide == sourceSide_ && targetSide == targetSide_) return true;
+    if (sourceSide == targetSide) {
+        sourceSide_ = sourceSide;
+        targetSide_ = targetSide;
+        return true;
+    }
     try {
         std::vector<Sample> horizontal(targetSide);
         std::vector<Sample> vertical(targetSide);
@@ -220,8 +225,22 @@ bool RgbResizer::configure(int sourceSide, int targetSide) {
 }
 
 void RgbResizer::resize(const uint8_t* rgba, int stride, uint8_t* out) const {
-    if (rgba == nullptr || out == nullptr || stride < sourceSide_ * 4 ||
-        horizontal_.size() != static_cast<size_t>(targetSide_) ||
+    if (rgba == nullptr || out == nullptr || targetSide_ <= 0 || stride / 4 < sourceSide_) return;
+    // The default region on a high-resolution display often already matches the model.
+    // Drop alpha directly instead of sampling four neighbours with three zero weights.
+    if (sourceSide_ == targetSide_) {
+        for (int y = 0; y < targetSide_; ++y) {
+            const uint8_t* row = rgba + static_cast<size_t>(y) * stride;
+            for (int x = 0; x < targetSide_; ++x) {
+                *out++ = row[0];
+                *out++ = row[1];
+                *out++ = row[2];
+                row += 4;
+            }
+        }
+        return;
+    }
+    if (horizontal_.size() != static_cast<size_t>(targetSide_) ||
         vertical_.size() != static_cast<size_t>(targetSide_)) return;
     for (int y = 0; y < targetSide_; ++y) {
         const Sample& row = vertical_[y];

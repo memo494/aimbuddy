@@ -417,3 +417,11 @@ TEST(settings_processor_is_kept_in_range) {
     CHECK(SettingsStore::parse("processor=-3\n").processor == 0);
     CHECK(SettingsStore::parse("").processor == 0);   // a fresh install is Automatic
 }
+
+TEST(touch_priority_defaults_on_and_a_manual_opt_out_survives_a_restart) {
+    const Settings previous = SettingsStore::parse("aimStrength=0.5\n");
+    CHECK(previous.touchPriority);
+    const Settings changed = SettingsStore::withValue(previous, "touchPriority", "0");
+    CHECK(!SettingsStore::parse(SettingsStore::serialize(changed)).touchPriority);
+    CHECK(changed.resetKeepingLanguage().touchPriority);
+}

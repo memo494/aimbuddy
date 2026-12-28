@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <limits>
+#include <new>
 #include <vector>
 
 namespace aimbuddy {
@@ -28,6 +30,14 @@ bool allFinite(const float* values, int count) {
 
 }  // namespace
 
+bool outputsAgree(const std::vector<float>& cpu, const std::vector<float>& gpu, float* error) {
+    if (cpu.size() != gpu.size() || cpu.size() > static_cast<size_t>(std::numeric_limits<int>::max())) {
+        if (error != nullptr) *error = 0.0f;
+        return false;
+    }
+    return outputsAgree(cpu.data(), gpu.data(), static_cast<int>(cpu.size()), error);
+}
+
 bool outputsAgree(const float* cpu, const float* gpu, int count, float* error) {
     if (error != nullptr) {
         *error = 0.0f;
@@ -38,8 +48,14 @@ bool outputsAgree(const float* cpu, const float* gpu, int count, float* error) {
     if (!allFinite(cpu, count) || !allFinite(gpu, count)) {
         return false;
     }
-    std::vector<float> sortedCpu(cpu, cpu + count);
-    std::vector<float> sortedGpu(gpu, gpu + count);
+    std::vector<float> sortedCpu;
+    std::vector<float> sortedGpu;
+    try {
+        sortedCpu.assign(cpu, cpu + count);
+        sortedGpu.assign(gpu, gpu + count);
+    } catch (const std::bad_alloc&) {
+        return false;  // The comparison is optional. Keep the CPU when memory is tight.
+    }
     std::sort(sortedCpu.begin(), sortedCpu.end());
     std::sort(sortedGpu.begin(), sortedGpu.end());
 

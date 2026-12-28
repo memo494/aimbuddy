@@ -344,16 +344,16 @@ void TouchServer::tick() {
     reportPlayerFingers(now);
 }
 
-/// Tells the app how fast the player's fingers move: each tick while one is down, and once more when the last lifts.
+/// Report completed touch frames promptly. The slower housekeeping tick keeps a stationary hold current.
 void TouchServer::reportPlayerFingers(int64_t now) {
     if (phase_ != Phase::kMerging || !mux_ || !display_.isKnown()) {
         return;
     }
+    if (!player_.reportDue(now, mux_->realContactCount())) {
+        return;
+    }
     TouchMux::RealContact contacts[kMaxRealSlots];
     const int count = mux_->copyRealContacts(contacts, kMaxRealSlots);
-    if (count == 0 && !playerWasDown_) {
-        return;   // nothing is down and nothing was: nothing to say
-    }
     PlayerFingers::Finger fingers[kMaxRealSlots];
     for (int i = 0; i < count; ++i) {
         const DisplayPoint at =
@@ -361,7 +361,6 @@ void TouchServer::reportPlayerFingers(int64_t now) {
         fingers[i] = {contacts[i].trackingId, at.x, at.y};
     }
     player_.update(now, fingers, count, static_cast<float>(display_.width));
-    playerWasDown_ = count > 0;
     const PlayerFingers::Activity& activity = player_.activity();
     send(makePlayer(activity.fingersDown, static_cast<int>(activity.leftPxS), static_cast<int>(activity.rightPxS),
                     activity.fireHeld, activity.scopeHeld, activity.scopePresses));
@@ -589,6 +588,10 @@ void TouchServer::drainTouchscreen(TouchMux* target) {
         }
         for (int i = 0; i < count; ++i) {
             target->onRealEvent(events[i].type, events[i].code, events[i].value);
+            if (events[i].type == evdev::kEvSyn && events[i].code == evdev::kSynReport &&
+                target == mux_.get() && !target->needsResync()) {
+                reportPlayerFingers(nowNs());
+            }
         }
         if (target->needsResync()) {
             catchUp(target);
@@ -717,7 +720,6 @@ void TouchServer::grabNow() {
         say("cannot read the touchscreen's current slot: assuming the first");
     }
     player_.reset();
-    playerWasDown_ = false;
     phase_ = Phase::kMerging;
     SAY_VERBOSE("touchscreen taken over");
     sendStatus(State::kMerging);
@@ -737,7 +739,6 @@ void TouchServer::disengage(Reason reason) {
     }
     phase_ = Phase::kReleased;
     player_.reset();
-    playerWasDown_ = false;
     if (wasActive) {
         SAY_VERBOSE("touchscreen given back (reason %d)", static_cast<int>(reason));
         sendStatus(State::kReleased, reason);

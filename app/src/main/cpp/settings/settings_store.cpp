@@ -57,6 +57,7 @@ void visitFields(Settings_& s, Visitor&& visit) {
     visit("colourMinHeight", s.colourMinHeight);
     visit("aimZone", s.aimZone);
     visit("aimStrength", s.aimStrength);
+    visit("touchPriority", s.touchPriority);
     visit("aimFovRadius", s.aimFovRadius);
     visit("aimPriority", s.aimPriority);
     visit("aimAfterLanding", s.aimAfterLanding);

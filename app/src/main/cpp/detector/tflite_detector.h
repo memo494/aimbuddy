@@ -4,6 +4,7 @@
 #include <tensorflow/lite/core/c/c_api.h>
 #include <tensorflow/lite/core/c/common.h>
 
+#include <array>
 #include <atomic>
 #include <string>
 #include <vector>
@@ -39,11 +40,13 @@ public:
     int outputCols() const { return outputCols_; }
 
 private:
-    struct Output {
-        const TfLiteTensor* tensor = nullptr;
+    // Keep the fixed layout, not a pointer into the interpreter's tensor storage.
+    struct Layout {
         TensorType type = TensorType::kFloat32;
-        float scale = 0.0f;
-        int zeroPoint = 0;
+        std::array<int, 4> dims{};
+    };
+    struct Output {
+        Layout layout;
         std::vector<float> values;
     };
     struct SmartScale {
@@ -69,11 +72,8 @@ private:
     TfLiteInterpreterOptions* options_ = nullptr;
     TfLiteInterpreter* interpreter_ = nullptr;
     TfLiteDelegate* delegate_ = nullptr;
-    TfLiteTensor* input_ = nullptr;
-    TensorType inputType_ = TensorType::kFloat32;
+    Layout inputLayout_;
     bool inputChannelsFirst_ = false;
-    float inputScale_ = 0.0f;
-    int inputZeroPoint_ = 0;
     std::vector<Output> outputs_;
     std::vector<SmartScale> smartScales_;
     std::vector<float> output_;

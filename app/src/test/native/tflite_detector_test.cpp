@@ -30,12 +30,16 @@ std::vector<uint8_t> inputData;
 std::vector<uint8_t> outputData;
 TfLiteTensor inputTensor{};
 TfLiteTensor outputTensor{};
+TfLiteTensor* currentInput = nullptr;
+const TfLiteTensor* currentOutput = nullptr;
 struct {
     int32_t size;
     int32_t data[4];
 } inputDimensions{}, outputDimensions{};
 
 void resetFake(TfLiteType type, bool planar) {
+    currentInput = &inputTensor;
+    currentOutput = &outputTensor;
     inputType = type;
     outputType = type == kTfLiteInt8 ? kTfLiteInt8 : kTfLiteFloat32;
     channelsFirst = planar;
@@ -136,6 +140,67 @@ TEST(tflite_detector_reads_the_single_quantized_output_and_planar_input) {
     runDetectorCase(kTfLiteInt8, true);
 }
 
+TEST(tflite_rejects_changed_tensors_even_with_the_same_element_count) {
+    resetFake(kTfLiteFloat32, false);
+    TFLiteDetector detector;
+    CHECK(detector.load("fake", ModelProfile::defaultsFor(1)));
+    RoiFrame roi;
+    roi.rgba = frame;
+    roi.roi = {0, 0, kSide};
+    roi.geometry = {kSide, kSide, kSide, kSide};
+    DetectionBatch batch;
+
+    outputDimensions = {3, {1, 6, 300}};
+    CHECK(!detector.detect(roi, batch));
+    outputDimensions = {3, {1, 300, 6}};
+    outputTensor.type = kTfLiteFloat16;
+    outputTensor.bytes = kOutputElements * sizeof(uint16_t);
+    CHECK(!detector.detect(roi, batch));
+    outputTensor.type = kTfLiteFloat32;
+    outputTensor.bytes = outputData.size();
+    CHECK(detector.detect(roi, batch));
+}
+
+TEST(tflite_checks_the_current_buffers_on_each_inference) {
+    resetFake(kTfLiteFloat32, false);
+    TFLiteDetector detector;
+    CHECK(detector.load("fake", ModelProfile::defaultsFor(1)));
+    RoiFrame roi;
+    roi.rgba = frame;
+    roi.roi = {0, 0, kSide};
+    roi.geometry = {kSide, kSide, kSide, kSide};
+    DetectionBatch batch;
+    currentOutput = nullptr;
+    CHECK(!detector.detect(roi, batch));
+    currentOutput = &outputTensor;
+    const int before = invocations;
+    TfLiteTensor shorter = inputTensor;
+    shorter.bytes /= 2;
+    currentInput = &shorter;
+    CHECK(!detector.detect(roi, batch));
+    CHECK(invocations == before);
+    currentInput = &inputTensor;
+    CHECK(detector.detect(roi, batch));
+}
+
+TEST(tflite_fails_cleanly_when_an_input_or_output_is_missing) {
+    resetFake(kTfLiteFloat32, false);
+    TFLiteDetector detector;
+    const ModelProfile profile = ModelProfile::defaultsFor(1);
+    currentInput = nullptr;
+    CHECK(!detector.load("fake", profile));
+    CHECK(!detector.isLoaded());
+    CHECK(!detector.error().empty());
+    currentInput = &inputTensor;
+    currentOutput = nullptr;
+    CHECK(!detector.load("fake", profile));
+    CHECK(!detector.isLoaded());
+    CHECK(!detector.error().empty());
+    CHECK(invocations == 0);
+    currentOutput = &outputTensor;
+    CHECK(detector.load("fake", profile));
+}
+
 struct TfLiteModel {};
 struct TfLiteInterpreterOptions {};
 struct TfLiteInterpreter {};
@@ -158,8 +223,8 @@ TfLiteStatus TfLiteInterpreterInvoke(TfLiteInterpreter*) {
 }
 int32_t TfLiteInterpreterGetInputTensorCount(const TfLiteInterpreter*) { return 1; }
 int32_t TfLiteInterpreterGetOutputTensorCount(const TfLiteInterpreter*) { return 1; }
-TfLiteTensor* TfLiteInterpreterGetInputTensor(const TfLiteInterpreter*, int32_t) { return &inputTensor; }
-const TfLiteTensor* TfLiteInterpreterGetOutputTensor(const TfLiteInterpreter*, int32_t) { return &outputTensor; }
+TfLiteTensor* TfLiteInterpreterGetInputTensor(const TfLiteInterpreter*, int32_t) { return currentInput; }
+const TfLiteTensor* TfLiteInterpreterGetOutputTensor(const TfLiteInterpreter*, int32_t) { return currentOutput; }
 TfLiteType TfLiteTensorType(const TfLiteTensor* tensor) { return tensor->type; }
 int32_t TfLiteTensorNumDims(const TfLiteTensor* tensor) { return tensor->dims->size; }
 int32_t TfLiteTensorDim(const TfLiteTensor* tensor, int32_t index) { return tensor->dims->data[index]; }

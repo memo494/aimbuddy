@@ -119,6 +119,10 @@ constexpr float kLandedBoxFraction = 0.06f;
 constexpr float kRetryFirstS = 0.25f;
 constexpr float kRetryLongestS = 4.0f;
 
+/// A swipe above about 7% of display height per second. LookWatch fades after the swipe,
+/// keeping the extra fingers off through brief pauses in a drag.
+constexpr float kManualSteering = 0.25f;
+
 /// Trigger bot: no fire while the player is steering this hard themselves (0 to 1). The old
 /// release band (twice the dead zone around the head centre) is gone: the fire zone — the
 /// body's upper half — already covers it, so the finger now holds while the crosshair is on
@@ -238,13 +242,19 @@ AimOutput AimController::step(int64_t nowNs, const Tracker& tracker, const Model
                               const PlayerInput& player) {
     const float dt = advanceClock(nowNs);
 
-    if (releaseRequested_) {
+    const bool manual = settings_.touchPriority && player.steering >= kManualSteering;
+    if (manual) motion_->noteManualTurn(nowNs);
+    if (releaseRequested_ || manual) {
         releaseRequested_ = false;
         AimOutput out = lift();
-        // The assist is off: the fire finger lifts at once, with no grace.
+        // A swipe also cancels a pending shot and any movement left over from the previous target.
         attachTrigger(&out, nowNs, nullptr, player, /*releaseNow=*/true);
         forgetTarget();
         forgetFinger();
+        forgetWatch();
+        forgetSwinging();
+        telemetry_.targetId = -1;
+        noteFinger();
         return out;
     }
 
