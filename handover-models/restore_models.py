@@ -2,8 +2,9 @@
 """Restore the AimBuddy model binaries stored in this folder.
 
 The GitHub upload route used for this handover accepts text only, so every
-binary model file is stored here as a base64 text file (`*.b64`). This script
-decodes each one back to its original bytes under `restored/`, and verifies
+binary model file is stored here as base64 text, split into 1 MB chunks
+(`*.b64.part-NNN`). This script concatenates each file's chunks in order,
+decodes them back to the original bytes under `restored/`, and verifies
 size + SHA-256 against `manifest.json`. Plain-text files listed in the
 manifest (NCNN `.param`, profiles, score files) are copied unchanged.
 
@@ -26,8 +27,10 @@ def main() -> int:
     out_root = HERE / "restored"
     ok = True
     for entry in manifest["files"]:
-        src = HERE / entry["path"]
-        raw = src.read_bytes()
+        if "parts" in entry:
+            raw = b"".join((HERE / part).read_bytes() for part in entry["parts"])
+        else:
+            raw = (HERE / entry["path"]).read_bytes()
         data = base64.b64decode(raw) if entry["encoding"] == "base64" else raw
         digest = hashlib.sha256(data).hexdigest()
         good = digest == entry["sha256"] and len(data) == entry["size"]

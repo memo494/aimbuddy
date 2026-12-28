@@ -9,8 +9,9 @@ the verdicts, and the design documents. Master was not touched.
 
 ## How to get the actual model files
 
-The upload route used here accepts text only, so each binary is stored as a
-base64 text file (`*.b64`). To restore the originals:
+The upload route used here accepts text only, so each binary is stored as
+base64 text split into 1 MB chunks (`*.b64.part-NNN`). To restore the
+originals:
 
 ```bash
 git clone -b chatgpt-handover-models https://github.com/memo494/aimbuddy

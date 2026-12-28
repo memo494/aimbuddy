@@ -4,32 +4,79 @@
   "branch": "chatgpt-handover-models",
   "files": [
     {
-      "path": "general3-v1/best.pt.b64",
       "encoding": "base64",
       "output": "general3-v1/best.pt",
       "size": 5428286,
-      "sha256": "9f5bf7d72b6526ba22b533f5244be4cbf7dcf0032dd01ab543a41ae6af7d4771"
+      "sha256": "9f5bf7d72b6526ba22b533f5244be4cbf7dcf0032dd01ab543a41ae6af7d4771",
+      "parts": [
+        "general3-v1/best.pt.b64.part-001",
+        "general3-v1/best.pt.b64.part-002",
+        "general3-v1/best.pt.b64.part-003",
+        "general3-v1/best.pt.b64.part-004",
+        "general3-v1/best.pt.b64.part-005",
+        "general3-v1/best.pt.b64.part-006",
+        "general3-v1/best.pt.b64.part-007",
+        "general3-v1/best.pt.b64.part-008"
+      ]
     },
     {
-      "path": "general3-v1/best.onnx.b64",
       "encoding": "base64",
       "output": "general3-v1/best.onnx",
       "size": 9688555,
-      "sha256": "1d364d6d9960701d1a09d2fe747ca678402dbec7abded517e8f64bdedef1c042"
+      "sha256": "1d364d6d9960701d1a09d2fe747ca678402dbec7abded517e8f64bdedef1c042",
+      "parts": [
+        "general3-v1/best.onnx.b64.part-001",
+        "general3-v1/best.onnx.b64.part-002",
+        "general3-v1/best.onnx.b64.part-003",
+        "general3-v1/best.onnx.b64.part-004",
+        "general3-v1/best.onnx.b64.part-005",
+        "general3-v1/best.onnx.b64.part-006",
+        "general3-v1/best.onnx.b64.part-007",
+        "general3-v1/best.onnx.b64.part-008",
+        "general3-v1/best.onnx.b64.part-009",
+        "general3-v1/best.onnx.b64.part-010",
+        "general3-v1/best.onnx.b64.part-011",
+        "general3-v1/best.onnx.b64.part-012",
+        "general3-v1/best.onnx.b64.part-013",
+        "general3-v1/best.onnx.b64.part-014"
+      ]
     },
     {
-      "path": "general3-v1/model-fp16.tflite.b64",
       "encoding": "base64",
       "output": "general3-v1/model-fp16.tflite",
       "size": 4922196,
-      "sha256": "a9bda899e1e29d1fbdb677c6ef6c681f31afbad56a31ea523f36b937ae67760a"
+      "sha256": "a9bda899e1e29d1fbdb677c6ef6c681f31afbad56a31ea523f36b937ae67760a",
+      "parts": [
+        "general3-v1/model-fp16.tflite.b64.part-001",
+        "general3-v1/model-fp16.tflite.b64.part-002",
+        "general3-v1/model-fp16.tflite.b64.part-003",
+        "general3-v1/model-fp16.tflite.b64.part-004",
+        "general3-v1/model-fp16.tflite.b64.part-005",
+        "general3-v1/model-fp16.tflite.b64.part-006",
+        "general3-v1/model-fp16.tflite.b64.part-007"
+      ]
     },
     {
-      "path": "general3-v1/model-fp32.tflite.b64",
       "encoding": "base64",
       "output": "general3-v1/model-fp32.tflite",
       "size": 9677720,
-      "sha256": "17bfcc2912703fc5d5cb5274632c6c080e57127b13fba9eb320c4d34512550b1"
+      "sha256": "17bfcc2912703fc5d5cb5274632c6c080e57127b13fba9eb320c4d34512550b1",
+      "parts": [
+        "general3-v1/model-fp32.tflite.b64.part-001",
+        "general3-v1/model-fp32.tflite.b64.part-002",
+        "general3-v1/model-fp32.tflite.b64.part-003",
+        "general3-v1/model-fp32.tflite.b64.part-004",
+        "general3-v1/model-fp32.tflite.b64.part-005",
+        "general3-v1/model-fp32.tflite.b64.part-006",
+        "general3-v1/model-fp32.tflite.b64.part-007",
+        "general3-v1/model-fp32.tflite.b64.part-008",
+        "general3-v1/model-fp32.tflite.b64.part-009",
+        "general3-v1/model-fp32.tflite.b64.part-010",
+        "general3-v1/model-fp32.tflite.b64.part-011",
+        "general3-v1/model-fp32.tflite.b64.part-012",
+        "general3-v1/model-fp32.tflite.b64.part-013",
+        "general3-v1/model-fp32.tflite.b64.part-014"
+      ]
     },
     {
       "path": "general3-v1/model.json",
@@ -46,18 +93,41 @@
       "sha256": "ec42a2d8fba731a6080919cea7808ab778bee70ecad3358e0ff35f8211b0fea5"
     },
     {
-      "path": "general3-v2-scoped/best.pt.b64",
       "encoding": "base64",
       "output": "general3-v2-scoped/best.pt",
       "size": 5421886,
-      "sha256": "24457bbe2da7f917fa19d8e725c1ee4c4466d5801959b7314b879f1282afbb32"
+      "sha256": "24457bbe2da7f917fa19d8e725c1ee4c4466d5801959b7314b879f1282afbb32",
+      "parts": [
+        "general3-v2-scoped/best.pt.b64.part-001",
+        "general3-v2-scoped/best.pt.b64.part-002",
+        "general3-v2-scoped/best.pt.b64.part-003",
+        "general3-v2-scoped/best.pt.b64.part-004",
+        "general3-v2-scoped/best.pt.b64.part-005",
+        "general3-v2-scoped/best.pt.b64.part-006",
+        "general3-v2-scoped/best.pt.b64.part-007",
+        "general3-v2-scoped/best.pt.b64.part-008"
+      ]
     },
     {
-      "path": "general3-v2-scoped/ncnn-model.bin.b64",
       "encoding": "base64",
       "output": "general3-v2-scoped/ncnn-model.bin",
       "size": 9577420,
-      "sha256": "6519858dfe41063ea476fe3882416fe7c71bc58675a74eac42b0b0479f4535e4"
+      "sha256": "6519858dfe41063ea476fe3882416fe7c71bc58675a74eac42b0b0479f4535e4",
+      "parts": [
+        "general3-v2-scoped/ncnn-model.bin.b64.part-001",
+        "general3-v2-scoped/ncnn-model.bin.b64.part-002",
+        "general3-v2-scoped/ncnn-model.bin.b64.part-003",
+        "general3-v2-scoped/ncnn-model.bin.b64.part-004",
+        "general3-v2-scoped/ncnn-model.bin.b64.part-005",
+        "general3-v2-scoped/ncnn-model.bin.b64.part-006",
+        "general3-v2-scoped/ncnn-model.bin.b64.part-007",
+        "general3-v2-scoped/ncnn-model.bin.b64.part-008",
+        "general3-v2-scoped/ncnn-model.bin.b64.part-009",
+        "general3-v2-scoped/ncnn-model.bin.b64.part-010",
+        "general3-v2-scoped/ncnn-model.bin.b64.part-011",
+        "general3-v2-scoped/ncnn-model.bin.b64.part-012",
+        "general3-v2-scoped/ncnn-model.bin.b64.part-013"
+      ]
     },
     {
       "path": "general3-v2-scoped/ncnn-model.param",
@@ -81,18 +151,41 @@
       "sha256": "531327a908c0fa4174c98e31d3cf651028f9160d122df6bb58035ce6fabdf764"
     },
     {
-      "path": "general4/best.pt.b64",
       "encoding": "base64",
       "output": "general4/best.pt",
       "size": 5430014,
-      "sha256": "915a08993a05aee464456b47c7b8dfbaa255c017e0c6e970b41f6b3042687e18"
+      "sha256": "915a08993a05aee464456b47c7b8dfbaa255c017e0c6e970b41f6b3042687e18",
+      "parts": [
+        "general4/best.pt.b64.part-001",
+        "general4/best.pt.b64.part-002",
+        "general4/best.pt.b64.part-003",
+        "general4/best.pt.b64.part-004",
+        "general4/best.pt.b64.part-005",
+        "general4/best.pt.b64.part-006",
+        "general4/best.pt.b64.part-007",
+        "general4/best.pt.b64.part-008"
+      ]
     },
     {
-      "path": "general4/ncnn-model.bin.b64",
       "encoding": "base64",
       "output": "general4/ncnn-model.bin",
       "size": 9577420,
-      "sha256": "9073248c90f52e58393ec2c666fef83cb141c1fd08b6ea318e972d821d98ead0"
+      "sha256": "9073248c90f52e58393ec2c666fef83cb141c1fd08b6ea318e972d821d98ead0",
+      "parts": [
+        "general4/ncnn-model.bin.b64.part-001",
+        "general4/ncnn-model.bin.b64.part-002",
+        "general4/ncnn-model.bin.b64.part-003",
+        "general4/ncnn-model.bin.b64.part-004",
+        "general4/ncnn-model.bin.b64.part-005",
+        "general4/ncnn-model.bin.b64.part-006",
+        "general4/ncnn-model.bin.b64.part-007",
+        "general4/ncnn-model.bin.b64.part-008",
+        "general4/ncnn-model.bin.b64.part-009",
+        "general4/ncnn-model.bin.b64.part-010",
+        "general4/ncnn-model.bin.b64.part-011",
+        "general4/ncnn-model.bin.b64.part-012",
+        "general4/ncnn-model.bin.b64.part-013"
+      ]
     },
     {
       "path": "general4/ncnn-model.param",
