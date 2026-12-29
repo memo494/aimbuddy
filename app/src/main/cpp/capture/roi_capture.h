@@ -25,20 +25,16 @@ struct RoiFrame {
 
 /// The centre square of one captured frame, downscaled to greyscale for the scope-circle
 /// check: the scope's dark ring is wider than the detector's small region, so the check
-/// reads this instead, once a second. `grey` is `side` by `side` bytes, one a pixel.
+/// reads this instead, up to eight times a second. `grey` is `side` by `side` bytes, one a pixel.
 struct ScopeProbe {
     std::vector<uint8_t> grey;  ///< The downscaled centre square, side * side bytes.
     int side = 0;               ///< Side of the square, in pixels.
     int64_t captureTimeNs = 0;  ///< When the frame was on screen (steady clock).
 };
 
-/// The side of the scope probe, in pixels: small enough to copy once a second without
-/// noticing, large enough that the scope's ring still spans dozens of pixels.
-constexpr int kScopeProbeSide = 192;
-
-/// How often a scope probe is taken, in nanoseconds: the scope check runs once a second,
-/// not once a frame.
-constexpr int64_t kScopeProbeIntervalNs = 1'000'000'000;
+/// Sparse sampling keeps this smaller and cheaper than a full-frame box average.
+constexpr int kScopeProbeSide = 64;
+constexpr int64_t kScopeProbeIntervalNs = 125'000'000;
 
 /**
  * Copies the detector's region out of each captured frame and publishes it.
@@ -46,7 +42,7 @@ constexpr int64_t kScopeProbeIntervalNs = 1'000'000'000;
  * The capture buffer belongs to the ImageReader and is recycled the moment the Kotlin
  * callback returns, so the pixels are copied synchronously instead of being queued by
  * reference. Only the region the detector needs is touched, a few hundred kilobytes
- * per frame instead of the whole screen. Once a second it also copies the centre square
+ * per frame instead of the whole screen. Up to eight times a second it also copies the centre square
  * downscaled to greyscale (see ScopeProbe): the scope-circle check reads that, because
  * the detector's region sits entirely inside the scope circle and can never see its ring.
  */
@@ -55,7 +51,7 @@ public:
     /// Called on the capture thread with every frame, once it is filled in and published: the detector is already at work on it. It must only read the frame.
     using FrameObserver = std::function<void(const RoiFrame&)>;
 
-    /// Called on the capture thread with each scope probe, once a second at most, with the
+    /// Called on the capture thread with each scope probe, up to eight times a second, with the
     /// probe filled in. It must only read the probe: the buffer is reused for the next one.
     using ScopeProbeObserver = std::function<void(const ScopeProbe&)>;
 

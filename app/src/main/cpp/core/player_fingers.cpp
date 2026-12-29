@@ -64,7 +64,8 @@ PlayerFingers::Track PlayerFingers::advance(const Track& before, const Finger& f
 }
 
 bool PlayerFingers::reportDue(int64_t nowNs, int count) const {
-    return count != trackCount_ || (count > 0 && nowNs - lastReportNs_ >= kReportIntervalNs);
+    // Send a baseline even with no touches so the first scope tap can change the count.
+    return lastReportNs_ == 0 || count != trackCount_ || (count > 0 && nowNs - lastReportNs_ >= kReportIntervalNs);
 }
 
 void PlayerFingers::update(int64_t nowNs, const Finger* fingers, int count, float displayWidth) {
@@ -91,7 +92,8 @@ void PlayerFingers::update(int64_t nowNs, const Finger* fingers, int count, floa
             if (onScope) {
                 ++scopePresses_;
             }
-            next[nextCount++] = Track{finger.id, finger.x, finger.y, nowNs, 0.0f, onFire, finger.x < displayWidth * 0.5f, onScope};
+            const bool left = finger.x < displayWidth * 0.5f;
+            next[nextCount++] = Track{finger.id, finger.x, finger.y, nowNs, 0.0f, onFire, left, onScope};
         }
     }
     tracks_ = next;

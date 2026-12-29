@@ -23,6 +23,7 @@
 #include "../core/processor_choice.h"
 #include "../core/response_window.h"
 #include "../core/self_zone.h"
+#include "../core/scope_recognizer.h"
 #include "../core/tracker.h"
 #include "../detector/litert_gpu_detector.h"
 #include "../detector/tflite_detector.h"
@@ -122,6 +123,15 @@ public:
 
     /// Sets the observer. Must be called while stopped.
     void setObserver(BatchObserver observer) { observer_ = std::move(observer); }
+
+    /// Sight templates are trained from the small grey probe. Only a stable match selects a profile.
+    void learnSight(int slot);
+    void forgetSight(int slot);
+    ScopeRecognizer::Status sightStatus(int slot);
+    ScopeRecognizer::Library sightLibrary();
+    void loadSightLibrary(const ScopeRecognizer::Library& data);
+    void setRecognizeSights(bool enabled) { recognizeSights_.store(enabled, std::memory_order_relaxed); }
+    int recognizedSight() const { return sightMatch_.load(std::memory_order_relaxed); }
 
     /// Sets where the camera's movement between frames is recorded. Must be called while stopped.
     void setCameraMotion(CameraMotion* motion) { cameraMotion_ = motion; }
@@ -267,6 +277,10 @@ private:
     ColourSink colourSink_;
     Tracker tracker_;
     BatchObserver observer_;
+    std::mutex sightMutex_;   ///< Keep menu actions independent of the larger motion calculation.
+    ScopeRecognizer sights_;
+    std::atomic<bool> recognizeSights_{false};
+    std::atomic<int> sightMatch_{0};
     CameraMotion* cameraMotion_ = nullptr;
     std::mutex motionMutex_;              ///< Guards everything about reading the picture's slide: it runs on the capture thread, the log line on the pipeline's.
     GlobalMotionEstimator sceneMotion_;   ///< Reads how the picture slid between frames.

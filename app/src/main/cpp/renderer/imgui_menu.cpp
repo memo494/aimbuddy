@@ -1550,6 +1550,37 @@ bool drawAimTab(Settings& s) {
     const char* scopeModes[] = {T(Key::ScopeModeTap), T(Key::ScopeModeHold)};
     changed |= menu::Choice(T(Key::ScopeMode), &s.scopeMode, scopeModes, 2);
 
+    const char* sights[] = {T(Key::ScopeShared), T(Key::ScopeDot), "2x", "3x", "4x", "6x", "8x"};
+    static_assert(sizeof(sights) / sizeof(sights[0]) == Settings::kScopeProfileCount);
+    changed |= menu::Choice(T(Key::ScopeProfile), &s.scopeProfile, sights, Settings::kScopeProfileCount);
+    changed |= ImGui::Checkbox(T(Key::ScopeAuto), &s.recognizeSights);
+    auto& pipeline = aimbuddy::pipeline();
+    const int match = pipeline.recognizedSight();
+    if (s.recognizeSights) {
+        ImGui::TextWrapped("%s: %s", T(Key::ScopeProfile), sights[match]);
+    }
+    if (s.scopeProfile > 0) {
+        menu::Footnote(T(Key::ScopeTeachHint));
+        const auto status = pipeline.sightStatus(s.scopeProfile);
+        using Status = aimbuddy::ScopeRecognizer::Status;
+        if (status != Status::kEmpty) {
+            menu::Footnote(T(status == Status::kLearning ? Key::ScopeWait :
+                             status == Status::kFailed ? Key::ScopeFailed : Key::ScopeSaved));
+        }
+        ImGui::BeginDisabled(status == Status::kLearning);
+        if (menu::PillButton(T(Key::ScopeTeach), ImVec2(menu::ContentWidth(), kPageButtonEm * ImGui::GetFontSize()),
+                             menu::PillStyle::kTinted)) {
+            pipeline.learnSight(s.scopeProfile);
+            g_menuVisible.store(false, std::memory_order_relaxed);
+            g_grab = Grab::kNone;
+            resetTouch();
+        }
+        ImGui::EndDisabled();
+        if (status != Status::kEmpty && ImGui::Button(T(Key::ScopeForget))) {
+            pipeline.forgetSight(s.scopeProfile);
+        }
+    }
+
     ImGui::SeparatorText(T(Key::CalibrationTitle));
     ImGui::TextWrapped("%s", T(Key::CalibrationHint));
     changed |= menu::Slider(T(Key::CameraSensitivity), &s.sceneGain, 0.2f, 6.0f, "%.2f");

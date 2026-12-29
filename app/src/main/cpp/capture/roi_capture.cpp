@@ -130,7 +130,7 @@ bool RoiCapture::ingest(AHardwareBuffer* buffer, int64_t imageTimestampNs) {
         observer_(frame);
     }
 
-    // Once a second, the centre square downscaled to greyscale, for the scope-circle check.
+    // Up to eight times a second, the centre square downscaled to greyscale, for the scope-circle check.
     // The buffer is locked a second time, only on those frames; a failed lock skips the probe
     // and leaves the frame itself alone. The lock returns the buffer's origin (as the region
     // copy above relies on), so the square's own offset is added here too.
@@ -154,8 +154,7 @@ bool RoiCapture::ingest(AHardwareBuffer* buffer, int64_t imageTimestampNs) {
                     static_cast<const uint8_t*>(probePixels) +
                     static_cast<size_t>(probeRect.top) * strideBytes +
                     static_cast<size_t>(probeRect.left) * 4;
-                makeScopeProbeGrey(squareOrigin, square, square, strideBytes, probe_.grey.data(),
-                                   kScopeProbeSide);
+                sampleScopeSquare(squareOrigin, square, strideBytes, probe_.grey.data(), kScopeProbeSide);
                 AHardwareBuffer_unlock(buffer, nullptr);
                 probe_.side = kScopeProbeSide;
                 probe_.captureTimeNs = probeTimeNs;

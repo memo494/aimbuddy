@@ -7,6 +7,25 @@
 
 namespace aimbuddy {
 
+/// Average four quadrant centres per cell. Work is bounded by probe size at any capture resolution.
+inline void sampleScopeSquare(const uint8_t* rgba, int width, size_t stride, uint8_t* grey, int side) {
+    if (!rgba || !grey || side < 1 || width < side || stride < static_cast<size_t>(width) * 4) return;
+    const auto at = [=](int cell, int offset) { return (4 * cell + offset) * width / (4 * side); };
+    for (int y = 0; y < side; ++y) {
+        const auto* top = rgba + at(y, 1) * stride;
+        const auto* bottom = rgba + at(y, 3) * stride;
+        for (int x = 0; x < side; ++x) {
+            const int left = at(x, 1) * 4;
+            const int right = at(x, 3) * 4;
+            int sum = 0;
+            for (int c = 0; c < 3; ++c) {
+                sum += top[left + c] + top[right + c] + bottom[left + c] + bottom[right + c];
+            }
+            grey[y * side + x] = static_cast<uint8_t>(sum / 12);
+        }
+    }
+}
+
 /// What the scope checks measured on one region: each check on its own, plus the numbers
 /// behind them, so the checks can be tuned against real frames and tested separately.
 /// `vignette || reticle` is what looksScoped() answers.

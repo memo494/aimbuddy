@@ -188,6 +188,11 @@
     <string name="s_recoil_control_scoped">Recoil control, scoped</string>
     <string name="s_recoil_auto_learn">Learn recoil from my sprays</string>
     <string name="s_recoil_auto_learn_subtitle">While you fire on a target, both recoil values above adjust themselves. Moving a slider by hand sets a new starting point.</string>
+    <string name="s_scope_profile">Scope profile</string>
+    <string name="s_scope_shared">Shared</string>
+    <string name="s_scope_dot">Red dot / Holo / Iron / Canted</string>
+    <string name="s_scope_auto">Recognize learned sights</string>
+    <string name="s_scope_auto_hint">Teach sights in the in-game Aim menu. Uncertain matches use the shared calibration.</string>
     <string name="s_scope_mode">Scope opens by</string>
     <string name="s_scope_tap">Tap</string>
     <string name="s_scope_hold">Hold</string>

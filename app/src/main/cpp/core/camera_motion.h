@@ -50,6 +50,9 @@ public:
     /// The same, for the scoped state: figures an earlier run learned while looking through a scope.
     void seedScoped(const CameraResponse& earlier, float confidence);
 
+    /// Switch sights without blending estimator samples. Zero confidence starts from the prior.
+    void replaceScoped(const CameraResponse& earlier, float confidence, int64_t nowNs);
+
     /// The response to plan with: the measured one when it can be trusted, the prior otherwise.
     /// It is the response of the state in use — hipfire, or scoped after setScoped(true).
     CameraResponse response() const;
@@ -182,6 +185,7 @@ private:
 
     CameraResponse prior_;
     State states_[2];   ///< 0 hipfire, 1 scoped.
+    int64_t scopedSinceNs_ = 0;  ///< Reject late frames captured through the previous sight.
     int active_ = 0;    ///< Which state's response is in use.
     bool scopedByProbe_ = false;    ///< The picture probe says the player is scoped.
     bool scopedByButton_ = false;   ///< The scope button says the player is scoped.

@@ -1,4 +1,5 @@
 #include <jni.h>
+#include "core/scope_defaults.h"
 #include <android/hardware_buffer.h>
 #include <android/hardware_buffer_jni.h>
 
@@ -83,6 +84,26 @@ std::string toStdString(JNIEnv* env, jstring text) {
     return copy;
 }
 
+// Only pooled contrast signatures are kept. No frames, and no file work on the capture thread.
+void saveSights() {
+    if (!g_settingsReady.load(std::memory_order_acquire) || g_settingsPath.empty()) return;
+    static std::mutex saveMutex;
+    std::lock_guard<std::mutex> lock(saveMutex);
+    const auto data = g_pipeline.sightLibrary();
+    const std::string path = g_settingsPath + ".sights-v1";
+    const std::string temp = path + ".tmp";
+    FILE* file = std::fopen(temp.c_str(), "wb");
+    if (!file) {
+        LOGE("Could not open the learned sight file");
+        return;
+    }
+    const bool written = std::fwrite(&data, sizeof(data), 1, file) == 1;
+    if (std::fclose(file) != 0 || !written || std::rename(temp.c_str(), path.c_str()) != 0) {
+        std::remove(temp.c_str());
+        LOGE("Could not save learned sights");
+    }
+}
+
 /// Converts a nullable Java Boolean into the profile's auto/pixels/fractions choice.
 int normalizedCoordinateMode(JNIEnv* env, jobject value) {
     if (value == nullptr) return -1;
@@ -163,12 +184,15 @@ aimbuddy::AimLoopConfig makeAimLoopConfig() {
     config.learned.gainY = settings.learnedGainY;
     config.learned.delayS = settings.learnedDelayMs * 0.001f;
     config.learnedConfidence = settings.learnedConfidence;
-    config.hasLearnedScoped = settings.learnedScopedConfidence > 0.0f && settings.learnedScopedGainX > 0.0f &&
-                              settings.learnedScopedGainY > 0.0f;
-    config.learnedScoped.gainX = settings.learnedScopedGainX;
-    config.learnedScoped.gainY = settings.learnedScopedGainY;
-    config.learnedScoped.delayS = settings.learnedScopedDelayMs * 0.001f;
-    config.learnedScopedConfidence = settings.learnedScopedConfidence;
+    static_assert(Settings::kScopeProfileCount == aimbuddy::ScopeRecognizer::kCount);
+    g_pipeline.setRecognizeSights(settings.recognizeSights);
+    config.scopeProfile = settings.recognizeSights ? g_pipeline.recognizedSight() : settings.scopeProfile;
+    const auto& profile = settings.scopeCalibrations[config.scopeProfile];
+    config.hasLearnedScoped = profile.confidence > 0.0f && profile.gainX > 0.0f && profile.gainY > 0.0f;
+    config.learnedScoped.gainX = profile.gainX;
+    config.learnedScoped.gainY = profile.gainY;
+    config.learnedScoped.delayS = profile.delayMs * 0.001f;
+    config.learnedScopedConfidence = profile.confidence;
     return config;
 }
 
@@ -212,18 +236,21 @@ void keepLearnedRecoil(float hipfirePxS, float scopedPxS) {
 }
 
 void keepLearnedCamera(const aimbuddy::CameraResponse& hipfire, float hipfireConfidence,
-                       const aimbuddy::CameraResponse& scoped, float scopedConfidence) {
-    Settings settings = g_settingsStore.get();
+                       const aimbuddy::CameraResponse& scoped, float scopedConfidence, int scopeProfile) {
+    // The selection may already have changed in the UI. Save to the profile that made the measurement.
+    if (scopeProfile < 0 || scopeProfile >= Settings::kScopeProfileCount) return;
+    const Settings settings = g_settingsStore.get();
+    const auto& profile = settings.scopeCalibrations[scopeProfile];
     const auto sameAs = [](float storedGainX, float storedGainY, float storedDelayMs, const aimbuddy::CameraResponse& response) {
         return std::fabs(storedGainX - response.gainX) < 0.05f * response.gainX &&
                std::fabs(storedGainY - response.gainY) < 0.05f * response.gainY &&
                std::fabs(storedDelayMs - response.delayS * 1000.0f) < 4.0f;
     };
     if ((hipfireConfidence <= 0.0f || sameAs(settings.learnedGainX, settings.learnedGainY, settings.learnedDelayMs, hipfire)) &&
-        (scopedConfidence <= 0.0f || sameAs(settings.learnedScopedGainX, settings.learnedScopedGainY, settings.learnedScopedDelayMs, scoped))) {
+        (scopedConfidence <= 0.0f || sameAs(profile.gainX, profile.gainY, profile.delayMs, scoped))) {
         return;
     }
-    g_settingsStore.update([hipfire, hipfireConfidence, scoped, scopedConfidence](Settings& current) {
+    g_settingsStore.update([hipfire, hipfireConfidence, scoped, scopedConfidence, scopeProfile](Settings& current) {
         if (hipfireConfidence > 0.0f) {
             current.learnedGainX = hipfire.gainX;
             current.learnedGainY = hipfire.gainY;
@@ -231,10 +258,7 @@ void keepLearnedCamera(const aimbuddy::CameraResponse& hipfire, float hipfireCon
             current.learnedConfidence = hipfireConfidence;
         }
         if (scopedConfidence > 0.0f) {
-            current.learnedScopedGainX = scoped.gainX;
-            current.learnedScopedGainY = scoped.gainY;
-            current.learnedScopedDelayMs = scoped.delayS * 1000.0f;
-            current.learnedScopedConfidence = scopedConfidence;
+            current.scopeCalibrations[scopeProfile] = {scoped.gainX, scoped.gainY, scoped.delayS * 1000.0f, scopedConfidence};
         }
     });
 }
@@ -368,6 +392,14 @@ Java_com_aimbuddy_NativeBridge_loadSettings(JNIEnv* env, jclass /* clazz */, jst
             LOGI("Loaded settings from %s", g_settingsPath.c_str());
         } else {
             LOGI("Using default settings");
+        }
+        g_pipeline.loadSightLibrary(aimbuddy::initialSights());
+        if (FILE* file = std::fopen((g_settingsPath + ".sights-v1").c_str(), "rb")) {
+            aimbuddy::ScopeRecognizer::Library data{};
+            if (std::fread(&data, sizeof(data), 1, file) == 1 && std::fgetc(file) == EOF) {
+                g_pipeline.loadSightLibrary(data);
+            }
+            std::fclose(file);
         }
         g_settingsReady.store(true, std::memory_order_release);
     });
@@ -625,6 +657,7 @@ JNIEXPORT void JNICALL Java_com_aimbuddy_DebugHooks_enableAssist(JNIEnv* /* env 
 JNIEXPORT void JNICALL Java_com_aimbuddy_NativeBridge_stop(JNIEnv* /* env */, jclass /* clazz */) {
     g_aimLoop.stop();
     g_pipeline.stop();
+    saveSights();
 }
 
 JNIEXPORT jboolean JNICALL Java_com_aimbuddy_NativeBridge_isRunning(JNIEnv* /* env */, jclass /* clazz */) {
@@ -635,6 +668,7 @@ JNIEXPORT jboolean JNICALL Java_com_aimbuddy_NativeBridge_isRunning(JNIEnv* /* e
 JNIEXPORT void JNICALL Java_com_aimbuddy_NativeBridge_shutdown(JNIEnv* /* env */, jclass /* clazz */) {
     g_aimLoop.stop();
     g_pipeline.stop();
+    saveSights();
     g_touchLink.disconnect();
     if (g_settingsReady.load(std::memory_order_acquire) && !g_settingsStore.saveIfChanged(g_settingsPath)) {
         LOGE("Failed to save the settings");

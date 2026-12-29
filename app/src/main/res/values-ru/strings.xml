@@ -186,6 +186,11 @@
     <string name="s_recoil_control_scoped">Контроль отдачи в прицеле</string>
     <string name="s_recoil_auto_learn">Учиться отдаче по очередям</string>
     <string name="s_recoil_auto_learn_subtitle">Пока вы стреляете по цели, оба значения отдачи выше подстраиваются сами. Ручное изменение ползунка задаёт новую отправную точку.</string>
+    <string name="s_scope_profile">Профиль прицела</string>
+    <string name="s_scope_shared">Общий</string>
+    <string name="s_scope_dot">Коллиматор / Голо / Механика / Боковой</string>
+    <string name="s_scope_auto">Определять изученные прицелы</string>
+    <string name="s_scope_auto_hint">Обучите прицелы в меню наведения в игре. При сомнениях используется общая калибровка.</string>
     <string name="s_scope_mode">Прицел открывается</string>
     <string name="s_scope_tap">Нажатием</string>
     <string name="s_scope_hold">Удержанием</string>

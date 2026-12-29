@@ -186,6 +186,11 @@
     <string name="s_recoil_control_scoped">瞄准镜后坐力控制</string>
     <string name="s_recoil_auto_learn">自动学习后坐力</string>
     <string name="s_recoil_auto_learn_subtitle">开火瞄准目标时，上面两个后坐力数值会自动调整。手动拖动滑块会设定新的起点。</string>
+    <string name="s_scope_profile">瞄准镜校准</string>
+    <string name="s_scope_shared">通用</string>
+    <string name="s_scope_dot">红点 / 全息 / 机瞄 / 侧瞄</string>
+    <string name="s_scope_auto">自动选择已学习的瞄准镜</string>
+    <string name="s_scope_auto_hint">请在游戏内瞄准菜单中学习瞄准镜。无法识别时使用通用校准。</string>
     <string name="s_scope_mode">开镜方式</string>
     <string name="s_scope_tap">点按</string>
     <string name="s_scope_hold">按住</string>

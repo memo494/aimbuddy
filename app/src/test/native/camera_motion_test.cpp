@@ -796,3 +796,41 @@ TEST(restart_forgets_both_scope_signals_but_keeps_each_calibration) {
     motion.setScoped(true);
     CHECK_NEAR(motion.response().gainX, 3.0, 1e-6);
 }
+
+TEST(changing_sights_replaces_scoped_history_and_keeps_hipfire) {
+    CameraMotion motion;
+    motion.setPrior({1.5f, 1.5f, 0.05f, false}, true);
+    motion.seed({2.5f, 2.0f, 0.06f, false}, 0.75f);
+    motion.setScopedByButton(true);
+    int64_t now = 1000 * kMs;
+    int frame = 0;
+    testing::Random random(123);
+    feedGain(motion, 4.0f, 0.05f, 300, now, frame, random);
+    const auto first = motion.learnedResponses();
+    CHECK(first.scopedConfidence > 0.0f);
+    CHECK(first.scoped.gainX > 3.0f);
+
+    // Old frames may arrive late. No observation before the switch can teach the new sight.
+    motion.replaceScoped({}, 0.0f, now + 1600 * kMs);
+    CHECK(motion.isScoped());
+    feedGain(motion, 4.0f, 0.05f, 100, now, frame, random);
+    CHECK(motion.learnedResponses().scopedConfidence == 0.0f);
+    CHECK_NEAR(motion.response().gainX, 1.5, 1e-6);
+    feedGain(motion, 0.8f, 0.05f, 300, now, frame, random);
+    CHECK_NEAR(motion.response().gainX, 0.8, 0.12);
+    motion.replaceScoped(first.scoped, first.scopedConfidence, now);
+    CHECK_NEAR(motion.response().gainX, first.scoped.gainX, 1e-6);
+    motion.setScopedByButton(false);
+    CHECK_NEAR(motion.response().gainX, 2.5, 1e-6);
+}
+
+TEST(sight_selection_respects_manual_camera_calibration) {
+    CameraMotion motion;
+    motion.setPrior({2.0f, 2.0f, 0.07f, true}, false);
+    motion.replaceScoped({1.0f, 1.0f, 0.03f, false}, 0.8f, 1000 * kMs);
+    motion.setScoped(true);
+    CHECK_NEAR(motion.response().gainX, 2.0, 1e-6);
+    CHECK_NEAR(motion.response().delayS, 0.07, 1e-6);
+    CHECK(motion.response().invertY);
+    CHECK(!motion.hasLearned());
+}

@@ -173,6 +173,8 @@ TEST(where_the_two_buttons_overlap_the_nearer_one_takes_the_finger) {
 TEST(motion_reports_follow_a_120_hz_display_and_contact_changes_do_not_wait) {
     PlayerFingers fingers;
     PlayerFingers::Finger finger{1, 1770.0f, 400.0f};
+    CHECK(fingers.reportDue(999 * kMs, 0));
+    fingers.update(999 * kMs, nullptr, 0, 2712.0f);
     CHECK(!fingers.reportDue(1000 * kMs, 0));
     CHECK(fingers.reportDue(1000 * kMs, 1));
     fingers.update(1000 * kMs, &finger, 1, 2712.0f);

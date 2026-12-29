@@ -430,6 +430,33 @@ void DetectionPipeline::setColourTarget(const ColourTarget& target) {
     colourTarget_ = target;
 }
 
+void DetectionPipeline::learnSight(int slot) {
+    std::lock_guard<std::mutex> lock(sightMutex_);
+    sights_.learn(slot, steadyNowNs());
+    sightMatch_.store(0, std::memory_order_relaxed);
+}
+
+void DetectionPipeline::forgetSight(int slot) {
+    std::lock_guard<std::mutex> lock(sightMutex_);
+    sights_.forget(slot);
+    sightMatch_.store(0, std::memory_order_relaxed);
+}
+
+ScopeRecognizer::Status DetectionPipeline::sightStatus(int slot) {
+    std::lock_guard<std::mutex> lock(sightMutex_);
+    return sights_.status(slot);
+}
+
+ScopeRecognizer::Library DetectionPipeline::sightLibrary() {
+    std::lock_guard<std::mutex> lock(sightMutex_);
+    return sights_.library();
+}
+
+void DetectionPipeline::loadSightLibrary(const ScopeRecognizer::Library& data) {
+    std::lock_guard<std::mutex> lock(sightMutex_);
+    sights_.load(data);
+}
+
 void DetectionPipeline::start() {
     if (isRunning() || !canStart()) {
         return;
@@ -437,6 +464,11 @@ void DetectionPipeline::start() {
     capture_.setScoped(false);
     capture_.mailbox().reopen();
     tracker_.reset();
+    {
+        std::lock_guard<std::mutex> lock(sightMutex_);
+        sights_.reset();
+        sightMatch_.store(0, std::memory_order_relaxed);
+    }
     {
         std::lock_guard<std::mutex> lock(motionMutex_);
         sceneMotion_.reset();
@@ -575,7 +607,7 @@ void DetectionPipeline::measureCameraMotion(const RoiFrame& frame) {
 }
 
 /**
- * Reads one scope probe — the centre square downscaled to greyscale, once a second — and
+ * Reads one scope probe — the centre square downscaled to greyscale, up to eight times a second — and
  * switches the camera's scoped state on what its dark ring says. The camera answers the
  * finger differently scoped, so the motion keeps a learned gain per state and switches on
  * this; the zoom-aware region (fix #4) reads the same state.
@@ -598,10 +630,19 @@ void DetectionPipeline::onScopeProbe(const ScopeProbe& probe) {
     // dot), and the motion ORs the two sources, so the probe can no longer be silenced by a
     // button that is never pressed. The capture still follows the probe alone — only a
     // magnified scope widens the region, a red dot does not.
+    static_assert(kScopeProbeSide == ScopeRecognizer::kSide);
+    if (probe.side != kScopeProbeSide || probe.grey.size() != kScopeProbeSide * kScopeProbeSide) return;
+    const bool scoped = looksScopedProbe(probe.grey.data(), probe.side);
+    int sight = 0;
+    {
+        std::lock_guard<std::mutex> lock(sightMutex_);
+        sight = sights_.observe(probe.grey.data(), scoped, probe.captureTimeNs,
+                                recognizeSights_.load(std::memory_order_relaxed));
+        sightMatch_.store(sight, std::memory_order_relaxed);
+    }
     std::lock_guard<std::mutex> lock(motionMutex_);
     const bool wasScoped = cameraMotion_->isScoped();
-    const bool scoped = looksScopedProbe(probe.grey.data(), probe.side);
-    cameraMotion_->setScoped(scoped);
+    cameraMotion_->setScoped(scoped || sight == 1);
     capture_.setScoped(scoped);
     const bool nowScoped = cameraMotion_->isScoped();
     if (nowScoped == wasScoped) {

@@ -723,6 +723,7 @@ void TouchServer::grabNow() {
     phase_ = Phase::kMerging;
     SAY_VERBOSE("touchscreen taken over");
     sendStatus(State::kMerging);
+    reportPlayerFingers(nowNs());
 }
 
 void TouchServer::disengage(Reason reason) {

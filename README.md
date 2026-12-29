@@ -173,6 +173,8 @@ Everything under `core/` takes the time as an argument and makes no file, socket
 
 How far a game's view turns for each pixel of finger movement (the gain) differs between games and sensitivity settings by a factor of ten or more, and the game shows the turn a frame or two late (the delay). A controller that guesses either figure wrong overshoots and circles the target, or crawls. AimBuddy asks the player for neither. The controller records every move it makes, a second stage measures how the whole picture slid, and a fit of the one against the other gives the gain and the delay. Ordinary aiming is the experiment.
 
+The in-game **Aim → Scope** menu can keep separate calibrations for red dot and similar sights, 2x, 3x, 4x, 6x and 8x. **Shared** retains the original calibration. Optional visual recognition comes with experimental 4x and 6x examples. [Teach a sight](docs/SettingsGuide.md#teach-a-sight) explains how to add or replace one locally.
+
 ```mermaid
 flowchart LR
     tracker["Tracker<br/>targets and their speed"] --> controller["AimController"]

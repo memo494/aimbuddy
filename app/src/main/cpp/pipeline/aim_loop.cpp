@@ -128,17 +128,7 @@ void AimLoop::run() {
     // target of this one by its number.
     controller_.forgetScene();
 
-    // Start from what an earlier run measured, so the first move is already close to right.
-    if (source_) {
-        const AimLoopConfig first = source_();
-        motion_->setPrior(first.cameraGuess, first.learnCamera);
-        if (first.learnCamera && first.hasLearned) {
-            motion_->seed(first.learned, first.learnedConfidence);
-        }
-        if (first.learnCamera && first.hasLearnedScoped) {
-            motion_->seedScoped(first.learnedScoped, first.learnedScopedConfidence);
-        }
-    }
+    refreshConfig(steadyNowNs(), /*starting=*/true);
 
     int64_t nextNs = steadyNowNs();
     while (running_.load(std::memory_order_acquire)) {
@@ -168,17 +158,32 @@ void AimLoop::run() {
     // Leaving: whatever the settings say, the finger comes off and the touchscreen goes back.
     config_.enabled = false;
     standDown(steadyNowNs());
+    reportLearned(steadyNowNs(), /*force=*/true);
     LOGI("Aim loop stopped");
 }
 
-void AimLoop::refreshConfig(int64_t nowNs) {
-    if (!source_ || nowNs - lastConfigNs_ < kConfigRefreshNs) {
+void AimLoop::refreshConfig(int64_t nowNs, bool starting) {
+    if (!source_ || (!starting && nowNs - lastConfigNs_ < kConfigRefreshNs)) {
         return;
     }
     lastConfigNs_ = nowNs;
-    config_ = source_();
+    const AimLoopConfig next = source_();
+    const bool switching = next.scopeProfile != config_.scopeProfile;
+    const bool learningChanged = next.learnCamera != config_.learnCamera;
+    if (!starting && (switching || learningChanged)) {
+        // Save even a short session to the old slot before installing the new one.
+        reportLearned(nowNs, /*force=*/true);
+    }
+    config_ = next;
     controller_.setSettings(config_.aim);
     motion_->setPrior(config_.cameraGuess, config_.learnCamera);
+    if ((starting || learningChanged) && config_.learnCamera && config_.hasLearned) {
+        motion_->seed(config_.learned, config_.learnedConfidence);
+    }
+    if (starting || switching || learningChanged) {
+        motion_->replaceScoped(config_.learnedScoped, config_.hasLearnedScoped ? config_.learnedScopedConfidence : 0.0f, nowNs);
+        note("Scope profile: %d", config_.scopeProfile);
+    }
     reportLearned(nowNs);
 }
 
@@ -200,13 +205,13 @@ void AimLoop::reportLearnedRecoil(int64_t nowNs) {
     }
 }
 
-void AimLoop::reportLearned(int64_t nowNs) {
-    if (!learnedSink_ || !motion_->hasLearned() || nowNs - lastLearnedReportNs_ < kLearnedReportNs) {
+void AimLoop::reportLearned(int64_t nowNs, bool force) {
+    if (!learnedSink_ || (!force && nowNs - lastLearnedReportNs_ < kLearnedReportNs) || !motion_->hasLearned()) {
         return;
     }
     lastLearnedReportNs_ = nowNs;
     const CameraMotion::LearnedResponses learned = motion_->learnedResponses();
-    learnedSink_(learned.hipfire, learned.hipfireConfidence, learned.scoped, learned.scopedConfidence);
+    learnedSink_(learned.hipfire, learned.hipfireConfidence, learned.scoped, learned.scopedConfidence, config_.scopeProfile);
 }
 
 void AimLoop::syncDisplayWithHelper() {
@@ -410,6 +415,7 @@ void AimLoop::stepWhileActive(int64_t nowNs) {
             sendOutput(controller_.step(nowNs, *tracker_, *profile_, PlayerInput()));
         }
         if (nowNs - std::max(mergingSinceNs_, displayChangedNs) < kSettleNs) {
+            readScope(link_->playerReport(), nowNs);  // count taps even before the first assist touch
             keepHeartbeat(nowNs, kHeartbeatNs);
             return;
         }

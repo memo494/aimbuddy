@@ -2,12 +2,15 @@ package com.aimbuddy.ui.settings
 
 import androidx.annotation.StringRes
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.staggeredgrid.LazyStaggeredGridState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -75,6 +78,9 @@ private val Notices = listOf(
     "Noto Sans SC" to "SIL Open Font License 1.1, Google",
     "Octicons" to "MIT, GitHub",
     "YOLO26" to "AGPL-3.0, Ultralytics",
+    "4x and 6x sight profiles" to "Derived from Markov AI BGMI gameplay, pooled contrast features. " +
+        "https://huggingface.co/datasets/markov-ai/gaming-500-hours · CC BY-NC 4.0 " +
+        "https://creativecommons.org/licenses/by-nc/4.0/",
 )
 
 /** What the settings screen can change. Each call sends changes to the running app's settings. */
@@ -568,6 +574,29 @@ private fun CameraGroup(settings: SettingsView, actions: SettingsActions) {
                 onCheckedChange = { actions.set("autoCalibrate", if (it) "1" else "0") },
             )
         }
+        row {
+            val options = listOf(stringResource(R.string.s_scope_shared), stringResource(R.string.s_scope_dot),
+                "2x", "3x", "4x", "6x", "8x")
+            val index = settings.int("scopeProfile", 0).coerceIn(options.indices)
+            var expanded by remember { mutableStateOf(false) }
+            Box {
+                ListRow(
+                    title = stringResource(R.string.s_scope_profile),
+                    subtitle = options[index],
+                    trailing = { Chevron() },
+                    onClick = { expanded = true },
+                )
+                DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+                    options.forEachIndexed { i, name ->
+                        DropdownMenuItem(text = { Text(name) }, onClick = {
+                            expanded = false
+                            actions.set("scopeProfile", i.toString())
+                        })
+                    }
+                }
+            }
+        }
+        toggleRow("recognizeSights", R.string.s_scope_auto, false, settings, actions, subtitle = R.string.s_scope_auto_hint)
         row {
             val gain = settings.float("sceneGain", 1.5f)
             SliderRow(

@@ -80,18 +80,32 @@ The trigger never fires at a target that is not yet confirmed, at a decoy, or wh
 
 How far the view turns for each pixel the assist's finger moves, and how long the game takes to react, differ a lot between games and sensitivity settings. AimBuddy measures both while you play.
 
-Automatic calibration keeps two estimates, one for hipfire and one shared by all sights. The sensitivity here is measured in screen pixels per pixel of finger travel. PUBG Mobile's Camera and ADS percentages use different units. AimBuddy does not read those settings or control the game's gyroscope.
+Automatic calibration keeps hipfire separate from the scoped profiles. Existing scoped measurements stay in Shared. Each profile learns horizontal and vertical sensitivity and response delay independently. The scoped recoil setting still applies to all sights. The sensitivity here is measured in screen pixels per pixel of finger travel. PUBG Mobile's Camera and ADS percentages use different units. AimBuddy does not read those settings or control the game's gyroscope.
 
 For a touch setup, place the touch area on the camera side, away from the joystick and buttons. Use the Aim tab's Scope section to mark the scope button and match Tap or Hold to the game. This helps with sights such as a red dot that are hard to recognise from the picture. With **Prioritize my swipes** on, the camera still tracks scene motion during a manual swipe but leaves those frames out of sensitivity calibration.
 
 | Setting | Default | What it does |
 |---------|---------|--------------|
+| Scope profile | Shared | Select Shared, Red dot / Holo / Iron / Canted (one group), 2x, 3x, 4x, 6x or 8x. The selection chooses the calibration used through a sight. With recognition on, it selects which sight to teach. |
+| Recognize learned sights | Off | Automatically use a learned profile after two confident matches. Ambiguous or unknown sights use Shared. A brief disagreement holds the previous match for one probe. |
 | Calibrate automatically | On | Measure the game's answer to the assist's finger instead of trusting the two numbers below. What it found is saved and used as a first guess next time, never as a fact. |
 | Camera sensitivity | 1.5 | The first guess for how far the scene slides per finger pixel. Used until the measurement is trustworthy, and always when calibration is off. |
 | Response delay | 50 ms | The first guess for how long the game takes to react. |
 | Invert vertical | Off | For a game that looks up when the finger moves down. |
 
 If the aim overshoots or crawls with calibration on, give it a minute of aiming, because the first moves are small on purpose. If it still does, turn calibration off and set the two numbers by hand.
+
+### Teach a sight
+
+Use **Aim → Scope** in the in-game menu. The bundled examples cover 4x and 6x experimentally. Other profiles can be selected manually immediately. To teach automatic recognition for a sight, including a replacement for a bundled example, follow these steps.
+
+1. Select the **Scope profile** for the optic. Leave aiming and automatic fire off during setup.
+2. Press **Learn this sight**. The menu closes. Open the chosen sight within three seconds and keep looking through it for two more. Pan a little without firing. Use the same zoom you plan to use later.
+3. Reopen **Aim → Scope** to check the result. A failed attempt keeps the previous template. Repeat with a clearer view if necessary.
+4. Turn on **Recognize learned sights**. A successful identification selects that profile. Turning recognition off restores manual selection. **Forget this sight** clears its visual template only. The learned sensitivity remains.
+5. Use Stop to save changes to the visual templates. The app keeps small contrast descriptors in private app storage. Force-closing before Stop can lose the latest changes.
+
+The picture check samples up to eight times a second. At that rate confirmation needs two probes, roughly 125 to 250 ms after a stable view begins, plus the time to apply the new setting. This is a timing estimate. Frame drops, zoom changes, leaning, darkness, overlays and similar housings can delay or prevent recognition. The app cannot determine a sight's name or sensitivity from a menu screenshot. A button in Tap mode can also stay out of sync if the game closes the sight itself.
 
 ## Touch
 

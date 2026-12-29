@@ -27,6 +27,7 @@ struct AimLoopConfig {
     bool hasLearned = false;       ///< An earlier run measured the camera: the two fields below say what it found.
     CameraResponse learned;
     float learnedConfidence = 0.0f;
+    int scopeProfile = 0;         ///< Which saved calibration belongs to the sight selected by the player.
     bool hasLearnedScoped = false;   ///< An earlier run measured the camera while scoped: the two fields below.
     CameraResponse learnedScoped;
     float learnedScopedConfidence = 0.0f;
@@ -56,7 +57,7 @@ public:
     /// state and the scoped one, so both can be kept for next time. A state that was never measured
     /// reports a confidence of zero and must not be kept.
     using LearnedSink = std::function<void(const CameraResponse& hipfire, float hipfireConfidence,
-                                           const CameraResponse& scoped, float scopedConfidence)>;
+                                           const CameraResponse& scoped, float scopedConfidence, int scopeProfile)>;
 
     /// What the loop is doing, for the app to show.
     struct Stats {
@@ -117,8 +118,8 @@ private:
     };
 
     void run();
-    void refreshConfig(int64_t nowNs);
-    void reportLearned(int64_t nowNs);
+    void refreshConfig(int64_t nowNs, bool starting = false);
+    void reportLearned(int64_t nowNs, bool force = false);
     void syncDisplayWithHelper();
     void stepWhileActive(int64_t nowNs);
     void logChanges(touch::protocol::State state);

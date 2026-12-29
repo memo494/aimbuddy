@@ -425,3 +425,35 @@ TEST(touch_priority_defaults_on_and_a_manual_opt_out_survives_a_restart) {
     CHECK(!SettingsStore::parse(SettingsStore::serialize(changed)).touchPriority);
     CHECK(changed.resetKeepingLanguage().touchPriority);
 }
+
+TEST(scope_profiles_preserve_legacy_settings_and_keep_every_sight_separate) {
+    Settings s = SettingsStore::parse("learnedScopedGainX=1.25\nlearnedScopedGainY=1.45\n"
+                                      "learnedScopedDelayMs=56\nlearnedScopedConfidence=0.80\n");
+    CHECK(s.scopeProfile == 0);
+    CHECK_NEAR(s.scopeCalibrations[0].gainX, 1.25, 1e-6);
+    for (int i = 1; i < Settings::kScopeProfileCount; ++i) {
+        CHECK(s.scopeCalibrations[i].confidence == 0.0f);
+        s.scopeCalibrations[i] = {0.5f * i, 0.75f * i, 20.0f * i, 0.1f * i};
+    }
+    s = SettingsStore::withValue(s, "scopeProfile", "4");
+    const auto copy = SettingsStore::parse(SettingsStore::serialize(s));
+    CHECK(copy.scopeProfile == 4);
+    for (int i = 0; i < Settings::kScopeProfileCount; ++i) {
+        const auto& before = s.scopeCalibrations[i];
+        const auto& after = copy.scopeCalibrations[i];
+        CHECK_NEAR(before.gainX, after.gainX, 1e-6);
+        CHECK_NEAR(before.gainY, after.gainY, 1e-6);
+        CHECK_NEAR(before.delayMs, after.delayMs, 1e-6);
+        CHECK_NEAR(before.confidence, after.confidence, 1e-6);
+    }
+}
+
+TEST(scope_profile_setting_is_bounded) {
+    const Settings s = SettingsStore::parse("scopeProfile=99\nlearnedScopedGainX6=-2\n"
+                                            "learnedScopedDelayMs6=600\nlearnedScopedConfidence6=2\n");
+    CHECK(s.scopeProfile == Settings::kScopeProfileCount - 1);
+    CHECK(s.scopeCalibrations.back().gainX == 0.0f);
+    CHECK(s.scopeCalibrations.back().delayMs == 250.0f);
+    CHECK(s.scopeCalibrations.back().confidence == 1.0f);
+    CHECK(SettingsStore::withValue(s, "scopeProfile", "-1").scopeProfile == 0);
+}

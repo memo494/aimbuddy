@@ -88,10 +88,25 @@ void visitFields(Settings_& s, Visitor&& visit) {
     visit("learnedGainY", s.learnedGainY);
     visit("learnedDelayMs", s.learnedDelayMs);
     visit("learnedConfidence", s.learnedConfidence);
-    visit("learnedScopedGainX", s.learnedScopedGainX);
-    visit("learnedScopedGainY", s.learnedScopedGainY);
-    visit("learnedScopedDelayMs", s.learnedScopedDelayMs);
-    visit("learnedScopedConfidence", s.learnedScopedConfidence);
+    visit("scopeProfile", s.scopeProfile);
+    visit("recognizeSights", s.recognizeSights);
+    for (int i = 0; i < Settings::kScopeProfileCount; ++i) {
+        auto& profile = s.scopeCalibrations[i];
+        // Keep the original unnumbered keys for the shared profile.
+        const auto field = [&](const char* name, auto& value) {
+            char key[48];
+            if (i == 0) {
+                visit(name, value);
+            } else {
+                std::snprintf(key, sizeof(key), "%s%d", name, i);
+                visit(key, value);
+            }
+        };
+        field("learnedScopedGainX", profile.gainX);
+        field("learnedScopedGainY", profile.gainY);
+        field("learnedScopedDelayMs", profile.delayMs);
+        field("learnedScopedConfidence", profile.confidence);
+    }
     visit("anchorX", s.anchorX);
     visit("anchorY", s.anchorY);
     visit("anchorRadius", s.anchorRadius);
@@ -262,10 +277,13 @@ void Settings::clamp() {
     learnedGainY = learnedGainY > 0.0f ? clampTo(learnedGainY, 0.15f, 40.0f) : 0.0f;
     learnedDelayMs = clampTo(learnedDelayMs, 0.0f, 250.0f);
     learnedConfidence = clampTo(learnedConfidence, 0.0f, 1.0f);
-    learnedScopedGainX = learnedScopedGainX > 0.0f ? clampTo(learnedScopedGainX, 0.15f, 40.0f) : 0.0f;
-    learnedScopedGainY = learnedScopedGainY > 0.0f ? clampTo(learnedScopedGainY, 0.15f, 40.0f) : 0.0f;
-    learnedScopedDelayMs = clampTo(learnedScopedDelayMs, 0.0f, 250.0f);
-    learnedScopedConfidence = clampTo(learnedScopedConfidence, 0.0f, 1.0f);
+    scopeProfile = std::clamp(scopeProfile, 0, kScopeProfileCount - 1);
+    for (auto& profile : scopeCalibrations) {
+        profile.gainX = profile.gainX > 0.0f ? clampTo(profile.gainX, 0.15f, 40.0f) : 0.0f;
+        profile.gainY = profile.gainY > 0.0f ? clampTo(profile.gainY, 0.15f, 40.0f) : 0.0f;
+        profile.delayMs = clampTo(profile.delayMs, 0.0f, 250.0f);
+        profile.confidence = clampTo(profile.confidence, 0.0f, 1.0f);
+    }
     anchorX = clampTo(anchorX, 0.05f, 0.95f);
     anchorY = clampTo(anchorY, 0.05f, 0.95f);
     anchorRadius = clampTo(anchorRadius, 50.0f, 500.0f);

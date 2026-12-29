@@ -458,3 +458,18 @@ For script-level folder details, see [training/README.md](../training/README.md)
 - [Settings Guide](SettingsGuide.md)
 - [Performance](Performance.md)
 - [Troubleshooting](Troubleshooting.md)
+
+## Sight recognition
+
+This is a nearest-prototype classifier separate from the player detector. The capture path samples the centred square into a 64 by 64 grey image at most every 125 ms. A contrast descriptor pools 4 by 4 cells into 256 signed numbers. A magnified sight uses the dark housing around the lens, while an unmagnified sight uses local contrast. A training run needs six probes, at least four consistent with their mean. An earlier template survives a failed replacement.
+
+The two experimental prototypes in `app/src/main/cpp/core/scope_defaults.h` derive from **Markov AI**, [Gaming Dataset, BGMI](https://huggingface.co/datasets/markov-ai/gaming-500-hours/tree/main/bgmi/d7a747a5-c668-4899-a5fd-63ebf442521f), [CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/). Changes include temporal sampling, centre cropping, conversion to grey, spatial pooling and averaging. The repository contains the two derived descriptors and no footage from that dataset.
+
+| Estimated sight | One-based frames of the 3 fps sample |
+|---|---|
+| 4x | 1717, 1718, 1719, 1997, 1998, 1999 |
+| 6x | 2643, 2644, 2645, 2646, 2647, 2659 |
+
+For reproducibility the source was `clip.mp4` from the linked session. FFmpeg decoded reference frames with `-skip_frame noref`, sampled `fps=3,scale=480:270:flags=fast_bilinear` and wrote JPEGs at quality 3. Pillow decoded at half resolution in greyscale, centre cropped the square, and box averaged it to 64 by 64. For each row, call `ScopeRecognizer::learn` with the corresponding slot (4 or 5) and feed the six images in order, starting at the end of the countdown with 333 ms between samples. The saved array for that slot is the prototype.
+
+These are visual labels inferred from a single BGMI session. The footage lacks authoritative sight metadata. The 4x training samples cover two openings and the classifier missed a different short opening. The 6x profile also matched later openings and a separate 6x probe in the native tests. These checks do not measure accuracy across phones, graphics settings or games. None of the seven test fixtures served as training data. There are no bundled estimates of a user's camera gain, delay or gyro sensitivity. Use [the setup guide](SettingsGuide.md#teach-a-sight) for local learning.

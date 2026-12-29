@@ -154,6 +154,22 @@ void CameraMotion::seedScoped(const CameraResponse& earlier, float confidence) {
     seedState(states_[1], earlier, confidence, prior_.invertY);
 }
 
+void CameraMotion::replaceScoped(const CameraResponse& earlier, float confidence, int64_t nowNs) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    State& scoped = states_[1];
+    const auto resets = scoped.stepResets;
+    scoped = State{};
+    scoped.stepResets = resets;
+    scoped.estimator.setInvertY(prior_.invertY);
+    scopedSinceNs_ = nowNs;
+    if (learn_ && confidence > 0.0f) {
+        seedState(scoped, earlier, confidence, prior_.invertY);
+    } else {
+        scoped.current = prior_;
+        scoped.confidence = learn_ ? kPriorConfidence : kManualConfidence;
+    }
+}
+
 CameraResponse CameraMotion::response() const {
     std::lock_guard<std::mutex> lock(mutex_);
     return states_[active_].current;
@@ -238,7 +254,7 @@ void CameraMotion::addMeasurement(int64_t fromNs, int64_t toNs, float dx, float 
     }
     measured_.add(fromNs, toNs, dx, dy);
     // A delayed frame may still include a manual turn even after the thumb lifted.
-    if (!learn_ || fromNs < manualThroughNs_.load(std::memory_order_relaxed)) {
+    if (!learn_ || (active_ == 1 && fromNs < scopedSinceNs_) || fromNs < manualThroughNs_.load(std::memory_order_relaxed)) {
         return;
     }
     // The sample teaches the state in use: hipfire measurements never move the scoped gain,
@@ -461,6 +477,7 @@ void CameraMotion::clear() {
     scopedByProbe_ = false;
     scopedByButton_ = false;
     active_ = 0;
+    scopedSinceNs_ = 0;
     manualThroughNs_.store(0, std::memory_order_relaxed);
     fingers_.clear();
     measured_.clear();

@@ -1,6 +1,7 @@
 #ifndef AIMBUDDY_SETTINGS_SETTINGS_H
 #define AIMBUDDY_SETTINGS_SETTINGS_H
 
+#include <array>
 #include <string>
 
 namespace aimbuddy {
@@ -26,6 +27,16 @@ struct TouchArea {
  * are always kept inside their allowed ranges by clamp(), so no other code has to check them.
  */
 struct Settings {
+    // Stored order, shared first for older settings files. The player selects the sight.
+    // 0 shared, 1 red dot/holo/iron/canted, 2 2x, 3 3x, 4 4x, 5 6x, 6 8x.
+    static constexpr int kScopeProfileCount = 7;
+    struct ScopeCalibration {
+        float gainX = 0.0f;
+        float gainY = 0.0f;
+        float delayMs = 0.0f;
+        float confidence = 0.0f;    ///< Zero until measured.
+    };
+
     // --- What is drawn ---
     float boxColor[3] = {1.0f, 0.2f, 0.2f};
     int boxThickness = 2;                 ///< Pixels, 1 to 6.
@@ -103,10 +114,9 @@ struct Settings {
     float learnedGainY = 0.0f;
     float learnedDelayMs = 0.0f;
     float learnedConfidence = 0.0f;       ///< 0 to 1: how well that measurement was backed.
-    float learnedScopedGainX = 0.0f;      ///< What was measured last time while looking through a scope; 0 means nothing was.
-    float learnedScopedGainY = 0.0f;
-    float learnedScopedDelayMs = 0.0f;
-    float learnedScopedConfidence = 0.0f;   ///< 0 to 1: how well that measurement was backed.
+    int scopeProfile = 0;
+    bool recognizeSights = false;  ///< Choose from locally learned sights, using shared calibration on uncertainty.
+    std::array<ScopeCalibration, kScopeProfileCount> scopeCalibrations{};
     float anchorX = 0.78f;                ///< Where the assist finger rests, as a fraction of the display width...
     float anchorY = 0.45f;                ///< ...and height.
     float anchorRadius = 250.0f;          ///< The finger never travels further than this from its resting place.
