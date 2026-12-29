@@ -413,7 +413,10 @@ void AimLoop::stepWhileActive(int64_t nowNs) {
             keepHeartbeat(nowNs, kHeartbeatNs);
             return;
         }
-        sendOutput(controller_.step(nowNs, *tracker_, *profile_, readPlayer(nowNs)));
+        const PlayerInput input = readPlayer(nowNs);
+        const AimOutput output = controller_.step(nowNs, *tracker_, *profile_, input);
+        sendOutput(output);
+        logDecision(output, input);
         repeatFireUp(nowNs);
         reportLearnedRecoil(nowNs);
 #ifdef AIMBUDDY_DEBUG_HOOKS
@@ -438,6 +441,30 @@ void AimLoop::stepWhileActive(int64_t nowNs) {
     logChanges(state);
     fingerDown_.store(controller_.isTouching(), std::memory_order_relaxed);
     lockedTrack_.store(controller_.lockedTrackId(), std::memory_order_relaxed);
+}
+
+/**
+ * Puts one carried-out step on the session log's record of decisions. The logger keeps a line
+ * only when the decision changes something (target, action, scope, fire finger), so the record
+ * reads as the story of a lock rather than one line per control step.
+ */
+void AimLoop::logDecision(const AimOutput& output, const PlayerInput& input) {
+    const AimTelemetry& seen = controller_.telemetry();
+    AimDecision decision;
+    decision.targetId = seen.targetId;
+    decision.errorX = seen.errorX;
+    decision.errorY = seen.errorY;
+    decision.scoped = motion_->isScoped();
+    decision.steering = input.steering;
+    decision.playerFiring = input.firing;
+    decision.action = output.action;
+    decision.fingerX = seen.fingerX;
+    decision.fingerY = seen.fingerY;
+    decision.trigger = output.trigger;
+    char line[192];
+    if (decisionLog_.record(decision, line, sizeof(line))) {
+        note("%s", line);
+    }
 }
 
 /** Writes a log line when the helper changes state or the assist finger goes down or up. */

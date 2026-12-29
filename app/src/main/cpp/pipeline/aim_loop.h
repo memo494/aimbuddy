@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "../core/aim_controller.h"
+#include "../core/aim_decision_log.h"
 #include "../core/scope_button.h"
 #include "../core/camera_motion.h"
 #include "../core/look_watch.h"
@@ -121,6 +122,7 @@ private:
     void reportLearned(int64_t nowNs);
     void syncDisplayWithHelper();
     void stepWhileActive(int64_t nowNs);
+    void logDecision(const AimOutput& output, const PlayerInput& input);
     void logChanges(touch::protocol::State state);
     void standDown(int64_t nowNs);
     void forgetFinger(int64_t nowNs);
@@ -148,6 +150,7 @@ private:
     void note(const char* format, ...);
 
     AimController controller_;
+    AimDecisionLogger decisionLog_;   ///< Keeps the session log's account of the controller's decisions.
     LookWatch lookWatch_;        ///< Tells from the helper's reports whether the player is steering the camera.
     AimLoopConfig config_;
     std::thread thread_;
