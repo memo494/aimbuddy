@@ -22,9 +22,12 @@ public:
     void reset() {
         learning_ = failed_ = candidate_ = match_ = 0;
         previousNs_ = 0;
+        previousRing_ = magnified_ = false;
     }
     void load(const Library& data) { reset(); library_ = data; }
     const Library& library() const { return library_; }
+
+    bool magnified() const { return magnified_; }
 
     Status status(int slot) const {
         if (!valid(slot)) return Status::kEmpty;
@@ -48,7 +51,17 @@ public:
     /// Use two consecutive confident decisions. A lost or ambiguous sight falls
     /// back to shared calibration, never the nearest sight at any cost.
     int observe(const uint8_t* grey, bool ring, int64_t nowNs, bool automatic) {
-        if (!grey || (!automatic && !learning_)) {
+        // The ring also controls the capture area without automatic sight recognition.
+        // Ignore a single dark doorway or a flash, and never combine frames across a stall.
+        if (!grey || nowNs <= previousNs_ || nowNs - previousNs_ > 500'000'000) {
+            candidate_ = match_ = 0;
+            previousRing_ = magnified_ = false;
+            if (!grey) return 0;
+        }
+        if (ring == previousRing_) magnified_ = ring;
+        previousRing_ = ring;
+        previousNs_ = nowNs;
+        if (!automatic && !learning_) {
             candidate_ = match_ = 0;
             return 0;
         }
@@ -93,10 +106,9 @@ public:
             }
         }
         if (best < (ring ? 0.60f : 0.78f) || best - second < 0.08f) slot = 0;
-        if (nowNs <= previousNs_ || nowNs - previousNs_ > 500'000'000) candidate_ = match_ = 0;
         if (candidate_ == slot) match_ = slot;
+        else if (candidate_ != match_ && slot != match_) match_ = 0;   // two misses, even if they disagree
         candidate_ = slot;
-        previousNs_ = nowNs;
         return match_;
     }
 
@@ -173,6 +185,7 @@ private:
     int64_t sampleAfterNs_ = 0, previousNs_ = 0;
     std::array<Signature, kSamples> examples_{};
     int samples_ = 0;
+    bool previousRing_ = false, magnified_ = false;
     int candidate_ = 0, match_ = 0;
 };
 

@@ -100,12 +100,12 @@ If the aim overshoots or crawls with calibration on, give it a minute of aiming,
 Use **Aim → Scope** in the in-game menu. The bundled examples cover 4x and 6x experimentally. Other profiles can be selected manually immediately. To teach automatic recognition for a sight, including a replacement for a bundled example, follow these steps.
 
 1. Select the **Scope profile** for the optic. Leave aiming and automatic fire off during setup.
-2. Press **Learn this sight**. The menu closes. Open the chosen sight within three seconds and keep looking through it for two more. Pan a little without firing. Use the same zoom you plan to use later.
+2. Press **Learn this sight**. The menu closes. With the overlay visible a countdown and result appear near the top left. Open the chosen sight within three seconds and keep looking through it for two more. Pan a little without firing. Use the same zoom you plan to use later.
 3. Reopen **Aim → Scope** to check the result. A failed attempt keeps the previous template. Repeat with a clearer view if necessary.
 4. Turn on **Recognize learned sights**. A successful identification selects that profile. Turning recognition off restores manual selection. **Forget this sight** clears its visual template only. The learned sensitivity remains.
 5. Use Stop to save changes to the visual templates. The app keeps small contrast descriptors in private app storage. Force-closing before Stop can lose the latest changes.
 
-The picture check samples up to eight times a second. At that rate confirmation needs two probes, roughly 125 to 250 ms after a stable view begins, plus the time to apply the new setting. This is a timing estimate. Frame drops, zoom changes, leaning, darkness, overlays and similar housings can delay or prevent recognition. The app cannot determine a sight's name or sensitivity from a menu screenshot. A button in Tap mode can also stay out of sync if the game closes the sight itself.
+The picture check samples up to eight times a second. The ring must appear or disappear in two consecutive probes to change the visual scope state. A press on the mapped scope button still registers directly. At that rate confirmation needs two probes, roughly 125 to 250 ms after a stable view begins, plus the time to apply the new setting. This is a timing estimate. Frame drops, zoom changes, leaning, darkness, overlays and similar housings can delay or prevent recognition. The app cannot determine a sight's name or sensitivity from a menu screenshot. A button in Tap mode can also stay out of sync if the game closes the sight itself.
 
 ## Touch
 

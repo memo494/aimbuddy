@@ -116,3 +116,36 @@ TEST(bundled_templates_require_confirmation_and_do_not_recognize_hipfire) {
     CHECK(model.observe(kHipfireTypical, false, now + 3 * tick, true) == 5);
     CHECK(model.observe(kHipfireTypical, false, now + 4 * tick, true) == 0);
 }
+
+TEST(visual_scope_state_ignores_one_dark_frame_or_one_flash_even_in_manual_mode) {
+    ScopeRecognizer model;
+    const auto image = sight(20);
+    model.observe(image.data(), true, tick, false);
+    CHECK(!model.magnified());
+    model.observe(image.data(), false, 2 * tick, false);
+    model.observe(image.data(), true, 3 * tick, false);
+    CHECK(!model.magnified());
+    model.observe(image.data(), true, 4 * tick, false);
+    CHECK(model.magnified());
+    model.observe(image.data(), false, 5 * tick, false);
+    CHECK(model.magnified());
+    model.observe(image.data(), false, 6 * tick, false);
+    CHECK(!model.magnified());
+    model.observe(image.data(), true, 7 * tick, false);
+    model.observe(image.data(), true, 16 * tick, false);
+    CHECK(!model.magnified());
+}
+
+TEST(two_different_misses_release_a_stale_sight_without_selecting_an_unconfirmed_one) {
+    ScopeRecognizer model;
+    const auto a = sight(18);
+    const auto b = sight(24);
+    teach(model, 3, a);
+    teach(model, 4, b);
+    CHECK(model.observe(a.data(), true, 32 * tick, true) == 0);
+    CHECK(model.observe(a.data(), true, 33 * tick, true) == 3);
+    CHECK(model.observe(b.data(), true, 34 * tick, true) == 3);
+    CHECK(model.observe(b.data(), false, 35 * tick, true) == 0);
+    CHECK(model.observe(b.data(), true, 36 * tick, true) == 0);
+    CHECK(model.observe(b.data(), true, 37 * tick, true) == 4);
+}

@@ -632,12 +632,14 @@ void DetectionPipeline::onScopeProbe(const ScopeProbe& probe) {
     // magnified scope widens the region, a red dot does not.
     static_assert(kScopeProbeSide == ScopeRecognizer::kSide);
     if (probe.side != kScopeProbeSide || probe.grey.size() != kScopeProbeSide * kScopeProbeSide) return;
-    const bool scoped = looksScopedProbe(probe.grey.data(), probe.side);
+    const bool ring = looksScopedProbe(probe.grey.data(), probe.side);
+    bool scoped = false;
     int sight = 0;
     {
         std::lock_guard<std::mutex> lock(sightMutex_);
-        sight = sights_.observe(probe.grey.data(), scoped, probe.captureTimeNs,
+        sight = sights_.observe(probe.grey.data(), ring, probe.captureTimeNs,
                                 recognizeSights_.load(std::memory_order_relaxed));
+        scoped = sights_.magnified();
         sightMatch_.store(sight, std::memory_order_relaxed);
     }
     std::lock_guard<std::mutex> lock(motionMutex_);

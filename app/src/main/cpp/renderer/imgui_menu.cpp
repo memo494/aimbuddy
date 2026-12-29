@@ -335,6 +335,34 @@ ImU32 clearOfTarget(ImU32 colour, const Settings& settings) {
     return ImGui::ColorConvertFloat4ToU32(rgba);
 }
 
+// The label stays outside the centre of the screen, where sight learning reads the lens.
+int g_teachingSight = 0;
+std::chrono::steady_clock::time_point g_sightStart;
+
+void drawSightLearning(ImDrawList* list) {
+    if (!g_teachingSight) return;
+    using Status = aimbuddy::ScopeRecognizer::Status;
+    const float seconds = std::chrono::duration<float>(std::chrono::steady_clock::now() - g_sightStart).count();
+    const Status status = aimbuddy::pipeline().sightStatus(g_teachingSight);
+    if (status == Status::kEmpty || seconds >= 7.0f) {
+        g_teachingSight = 0;
+        return;
+    }
+    char text[128];
+    if (status == Status::kLearning && seconds < 3.0f) {
+        std::snprintf(text, sizeof(text), "%s  %d", T(Key::ScopeWait), 3 - static_cast<int>(seconds));
+    } else {
+        const auto label = status == Status::kSaved ? Key::ScopeSaved :
+                           status == Status::kFailed || seconds >= 5.0f ? Key::ScopeFailed : Key::ScopeWait;
+        std::snprintf(text, sizeof(text), "%s", T(label));
+    }
+    const float pad = ImGui::GetFontSize() * 0.4f;
+    const ImVec2 size = ImGui::CalcTextSize(text);
+    list->AddRectFilled(ImVec2(pad, pad), ImVec2(size.x + 3 * pad, size.y + 3 * pad),
+                        IM_COL32(0, 0, 0, 180), pad);
+    list->AddText(ImVec2(2 * pad, 2 * pad), IM_COL32(255, 255, 255, 255), text);
+}
+
 /// Learning a colour: the player is asked to tap it, the pipeline reads it from the next frame, and the answer is shown.
 enum class LearnStage { kIdle, kPicking, kWaiting, kResult };
 LearnStage g_learnStage = LearnStage::kIdle;   ///< GL thread only, except that the touch handler ends kPicking (see pickColourAt).
@@ -605,6 +633,7 @@ void drawGameOverlay(const Settings& settings, const ImVec2& origin, int* bodyCo
         drawPerformanceReadout(list, windowSize);
     }
     drawColourLearning(list, windowSize);
+    drawSightLearning(list);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1570,6 +1599,8 @@ bool drawAimTab(Settings& s) {
         ImGui::BeginDisabled(status == Status::kLearning);
         if (menu::PillButton(T(Key::ScopeTeach), ImVec2(menu::ContentWidth(), kPageButtonEm * ImGui::GetFontSize()),
                              menu::PillStyle::kTinted)) {
+            g_teachingSight = s.scopeProfile;
+            g_sightStart = std::chrono::steady_clock::now();
             pipeline.learnSight(s.scopeProfile);
             g_menuVisible.store(false, std::memory_order_relaxed);
             g_grab = Grab::kNone;
