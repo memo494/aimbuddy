@@ -136,6 +136,22 @@ bool YoloDetector::probeOutput(ncnn::Net& net) {
     return false;
 }
 
+int YoloDetector::resolvedCpuThreads() const {
+    if (cpuThreads_ > 0) {
+        return std::min(cpuThreads_, ncnn::get_cpu_count());
+    }
+    return cpuThreadCount();
+}
+
+void YoloDetector::setCpuThreads(int threads) {
+    cpuThreads_ = std::max(0, threads);
+    if (loaded_) {
+        // Every inference builds a fresh extractor from the net's options (see runOnce), so the
+        // CPU net works with the new count from the next frame; nothing has to load again.
+        cpuNet_.opt.num_threads = resolvedCpuThreads();
+    }
+}
+
 bool YoloDetector::load(const char* paramPath, const char* binPath, const ModelProfile& profile) {
     unload();
     profile_ = profile;
@@ -144,7 +160,7 @@ bool YoloDetector::load(const char* paramPath, const char* binPath, const ModelP
 
     applyCommonOptions(cpuNet_.opt);
     cpuNet_.opt.use_vulkan_compute = false;
-    cpuNet_.opt.num_threads = cpuThreadCount();
+    cpuNet_.opt.num_threads = resolvedCpuThreads();
     if (!loadNet(cpuNet_, paramPath_.c_str(), binPath_.c_str()) || cpuNet_.input_indexes().empty() ||
         cpuNet_.output_indexes().empty()) {
         unload();

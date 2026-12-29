@@ -293,6 +293,14 @@ private fun DetectionGroup(settings: SettingsView, actions: SettingsActions) {
                     onSelect = { actions.set("processor", it.toString()) },
                 )
             }
+            row {
+                SegmentedRow(
+                    title = stringResource(R.string.s_cpu_threads),
+                    options = listOf(stringResource(R.string.s_automatic), "1", "2", "3", "4"),
+                    selected = settings.int("cpuThreads", 0).coerceIn(0, 4),
+                    onSelect = { actions.set("cpuThreads", it.toString()) },
+                )
+            }
         }
         if (byColour) {
             row {

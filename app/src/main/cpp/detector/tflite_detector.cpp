@@ -139,9 +139,10 @@ bool TFLiteDetector::load(const char* modelPath, const ModelProfile& profile) {
     if (model_ == nullptr) return fail("TFLite cannot open this file. Check that it is a complete, valid TFLite export");
     options_ = TfLiteInterpreterOptionsCreate();
     if (options_ == nullptr) return fail("Could not prepare the TFLite interpreter");
-    TfLiteInterpreterOptionsSetNumThreads(options_, kInferenceThreads);
+    const int threads = cpuThreads_ > 0 ? cpuThreads_ : kInferenceThreads;
+    TfLiteInterpreterOptionsSetNumThreads(options_, threads);
     TfLiteXNNPackDelegateOptions delegateOptions = TfLiteXNNPackDelegateOptionsDefault();
-    delegateOptions.num_threads = kInferenceThreads;
+    delegateOptions.num_threads = threads;
     delegateOptions.flags = TFLITE_XNNPACK_DELEGATE_FLAG_QS8 | TFLITE_XNNPACK_DELEGATE_FLAG_QU8;
     delegate_ = TfLiteXNNPackDelegateCreate(&delegateOptions);
     if (delegate_ == nullptr) return fail("The XNNPACK CPU delegate could not be created");

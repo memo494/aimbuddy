@@ -108,6 +108,7 @@ bool DetectionPipeline::loadModel(const std::string& paramPath, const std::strin
         LOGE("Cannot load a model while the pipeline is running");
         return false;
     }
+    detector_.setCpuThreads(cpuThreads_.load(std::memory_order_relaxed));
     if (!detector_.load(paramPath.c_str(), binPath.c_str(), profile)) {
         return false;
     }
@@ -131,6 +132,7 @@ bool DetectionPipeline::loadTFLiteModel(const std::string& modelPath, const Mode
         return false;
     }
     auto candidate = std::make_unique<TFLiteDetector>();
+    candidate->setCpuThreads(cpuThreads_.load(std::memory_order_relaxed));
     if (!candidate->load(modelPath.c_str(), profile)) {
         return false;
     }
@@ -258,6 +260,23 @@ void DetectionPipeline::applyProcessor(Processor processor) {
     char line[512];
     std::snprintf(line, sizeof(line), "Processor: %s -> %s, %s (CPU %.1f ms, GPU %.1f ms on %s, %s)",
                   processorName(processor), backend, reason, m.cpuMs, m.gpuMs, gpuName, agreement);
+    keepSessionLine(line);
+    LOGI("%s", line);
+}
+
+void DetectionPipeline::applyCpuThreads(int threads) {
+    appliedCpuThreads_ = threads;
+    detector_.setCpuThreads(threads);
+    if (tfliteDetector_) {
+        // The interpreter is built with its count, so this one counts from the next model load.
+        tfliteDetector_->setCpuThreads(threads);
+    }
+    char line[128];
+    if (threads > 0) {
+        std::snprintf(line, sizeof(line), "CPU threads: %d, set in the settings", threads);
+    } else {
+        std::snprintf(line, sizeof(line), "CPU threads: automatic");
+    }
     keepSessionLine(line);
     LOGI("%s", line);
 }
@@ -808,6 +827,11 @@ void DetectionPipeline::recordStats(const DetectionBatch& batch, int64_t finishe
                        std::memory_order_relaxed);
     const float ageMs = static_cast<float>(finishedNs - batch.captureNs) * 1e-6f;
     frameAgeMs_.store(smooth(frameAgeMs_.load(std::memory_order_relaxed), ageMs), std::memory_order_relaxed);
+    // The worst single frame of the interval, kept beside the smoothed age: the smoothed number
+    // hides the one long stall a player feels as a freeze, and the session log is all he can send.
+    if (ageMs > worstFrameAgeMs_.load(std::memory_order_relaxed)) {
+        worstFrameAgeMs_.store(ageMs, std::memory_order_relaxed);
+    }
     // The stage split of that age: the region copy on the capture thread, and the wait for the
     // newest frame on this thread. What is left over after inference, copy and wait is the time
     // the frame spent in the compositor and the ImageReader before the app ever saw it.
@@ -824,6 +848,12 @@ void DetectionPipeline::recordStats(const DetectionBatch& batch, int64_t finishe
             const float perSecond = 1e9f / static_cast<float>(finishedNs - previousNs);
             detectionsPerSecond_.store(smooth(detectionsPerSecond_.load(std::memory_order_relaxed), perSecond),
                                        std::memory_order_relaxed);
+            // The longest wait between two results in the interval: the gap a freeze shows up as.
+            // A pause (above) is the player away from the game, not a gap, so it is not counted.
+            const float gapMs = static_cast<float>(finishedNs - previousNs) * 1e-6f;
+            if (gapMs > worstGapMs_.load(std::memory_order_relaxed)) {
+                worstGapMs_.store(gapMs, std::memory_order_relaxed);
+            }
         }
     }
     lastBatchNs_.store(finishedNs, std::memory_order_relaxed);
@@ -837,12 +867,16 @@ void DetectionPipeline::recordStats(const DetectionBatch& batch, int64_t finishe
         // builds log errors only, so without the buffer there would be nothing to export.
         char line[320];
         std::snprintf(line, sizeof(line),
-                      "Pipeline: %.1f detections/s, inference %.1f ms, teammate check %.1f ms, frame age %.1f ms (copy %.1f ms, wait %.1f ms), %llu frames replaced, %s",
+                      "Pipeline: %.1f detections/s, inference %.1f ms, teammate check %.1f ms, frame age %.1f ms (copy %.1f ms, wait %.1f ms), oldest frame %.1f ms, longest gap %.1f ms, %llu frames replaced, %s",
                       snapshot.detectionsPerSecond, snapshot.inferenceMs,
                       teammateMs_.load(std::memory_order_relaxed), snapshot.frameAgeMs, snapshot.copyMs,
-                      snapshot.waitMs, static_cast<unsigned long long>(snapshot.replacedFrames), snapshot.backend);
+                      snapshot.waitMs, snapshot.worstFrameAgeMs, snapshot.worstGapMs,
+                      static_cast<unsigned long long>(snapshot.replacedFrames), snapshot.backend);
         keepSessionLine(line);
         LOGI("%s", line);
+        // The two worsts belong to the interval the line just reported; the next one starts empty.
+        worstFrameAgeMs_.store(0.0f, std::memory_order_relaxed);
+        worstGapMs_.store(0.0f, std::memory_order_relaxed);
         // The frame clock the capture decided on, once per session (or when it changes):
         // the player reads this from the exported session log, where logcat is not available.
         const FrameClock::Source clockSource = capture_.frameClockSource();
@@ -916,6 +950,7 @@ void DetectionPipeline::run() {
         backend_.store("Colour", std::memory_order_relaxed);
     } else {
         applyProcessor(processorFrom(processor_.load(std::memory_order_relaxed)));
+        applyCpuThreads(cpuThreads_.load(std::memory_order_relaxed));
     }
 
     DetectionBatch batch;
@@ -926,6 +961,13 @@ void DetectionPipeline::run() {
         if (requested != appliedProcessor_ && !detectsByColour()) {
             applyProcessor(requested);
             continue;
+        }
+        // The player changed the CPU thread count in the menu: hand it to the detectors. It costs
+        // nothing to apply (the NCNN CPU net picks it up on the next frame), so the frame below
+        // is still worked on.
+        const int requestedThreads = cpuThreads_.load(std::memory_order_relaxed);
+        if (requestedThreads != appliedCpuThreads_ && !detectsByColour()) {
+            applyCpuThreads(requestedThreads);
         }
         const int64_t waitStartNs = steadyNowNs();
         RoiFrame* frame = capture_.mailbox().waitForLatest(kFrameWait);
@@ -1064,6 +1106,8 @@ DetectionPipeline::Stats DetectionPipeline::stats() const {
     Stats stats;
     stats.inferenceMs = inferenceMs_.load(std::memory_order_relaxed);
     stats.frameAgeMs = frameAgeMs_.load(std::memory_order_relaxed);
+    stats.worstFrameAgeMs = worstFrameAgeMs_.load(std::memory_order_relaxed);
+    stats.worstGapMs = worstGapMs_.load(std::memory_order_relaxed);
     stats.copyMs = copyMs_.load(std::memory_order_relaxed);
     stats.waitMs = waitMs_.load(std::memory_order_relaxed);
     const int64_t lastNs = lastBatchNs_.load(std::memory_order_relaxed);

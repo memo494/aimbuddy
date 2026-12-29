@@ -417,3 +417,14 @@ TEST(settings_processor_is_kept_in_range) {
     CHECK(SettingsStore::parse("processor=-3\n").processor == 0);
     CHECK(SettingsStore::parse("").processor == 0);   // a fresh install is Automatic
 }
+
+TEST(settings_cpu_threads_is_kept_in_range) {
+    CHECK(SettingsStore::parse("cpuThreads=9\n").cpuThreads == 4);
+    CHECK(SettingsStore::parse("cpuThreads=-2\n").cpuThreads == 0);
+    CHECK(SettingsStore::parse("").cpuThreads == 0);   // a fresh install is Automatic
+    CHECK(SettingsStore::parse("cpuThreads=2\n").cpuThreads == 2);
+    // Settable by its file name, like every other setting, and written back under that name.
+    const Settings changed = SettingsStore::withValue(Settings(), "cpuThreads", "3");
+    CHECK(changed.cpuThreads == 3);
+    CHECK(SettingsStore::serialize(changed).find("cpuThreads=3") != std::string::npos);
+}

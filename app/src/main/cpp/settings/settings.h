@@ -44,6 +44,7 @@ struct Settings {
     bool ignoreOwnCharacter = true;       ///< Leave out detections where the player's own character stands (low centre of the screen). Only for models without an ignore class of their own; AimBuddy General already ignores the player itself.
     bool ignoreTeammates = true;          ///< Leave out detections with a teammate's green marker above their head (the number disc PUBG draws over a teammate). Read from the picture at run time, so it works for any model.
     int processor = 0;                    ///< Where the detection model runs: 0 automatic (the faster of CPU and GPU), 1 the CPU, 2 the GPU. Can be switched while the assist runs.
+    int cpuThreads = 0;                   ///< CPU threads for the detection model: 0 automatic (up to 3 of the fast cores), 1 to 4 an exact count. The NCNN CPU net takes a change at once; a TFLite model takes it when it next loads, since its interpreter is built with the count.
     // Detections whose box centre sits in a place the player marked on the screen are left out
     // before they reach the tracker. Empty text = no zone = no change. The text is one zone per
     // ';' entry, each "left,top,right,bottom" as fractions of the screen (0..1), so more zones

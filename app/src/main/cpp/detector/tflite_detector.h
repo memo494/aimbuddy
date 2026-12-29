@@ -27,6 +27,9 @@ public:
     bool isLoaded() const override { return loaded_; }
     bool detect(const RoiFrame& frame, DetectionBatch& batch) override;
     void setMinScore(float score) override { minScore_.store(score, std::memory_order_relaxed); }
+    /// Sets the player's CPU thread choice (0 = automatic). TFLite fixes the count when the
+    /// interpreter is built, so this is used when the model next loads.
+    void setCpuThreads(int threads) { cpuThreads_ = threads; }
     int inputSize() const override { return inputSize_; }
     const ModelProfile& profile() const override { return profile_; }
     const char* backendName() const override { return "TFLite CPU (XNNPACK)"; }
@@ -82,6 +85,7 @@ private:
     int outputCols_ = 0;
     ModelProfile profile_;
     DecodeSpec spec_;
+    int cpuThreads_ = 0;   ///< The player's CPU thread choice: 0 automatic, else an exact count.
     bool loaded_ = false;
     bool smart_ = false;
     std::string error_;

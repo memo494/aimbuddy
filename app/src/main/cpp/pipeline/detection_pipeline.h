@@ -51,6 +51,8 @@ public:
     struct Stats {
         float inferenceMs = 0.0f;           ///< Time to preprocess, run the network and decode.
         float frameAgeMs = 0.0f;            ///< From the frame being on screen to its result being ready.
+        float worstFrameAgeMs = 0.0f;       ///< The oldest single frame result in the interval the line reports on.
+        float worstGapMs = 0.0f;            ///< The longest wait between two results in that interval.
         float copyMs = 0.0f;                ///< Time the capture thread spent copying the detector's region.
         float waitMs = 0.0f;                ///< Time the pipeline thread spent waiting for the newest frame.
         float detectionsPerSecond = 0.0f;
@@ -145,6 +147,11 @@ public:
     /// chosen processor (loading it onto the GPU takes a second or two with no detections), and a line
     /// saying what was chosen and why goes to the session log.
     void setProcessor(int value) { processor_.store(value, std::memory_order_relaxed); }
+    /// The player's CPU thread setting (0 Automatic, else an exact count). Thread safe. A change
+    /// while running is taken up on the pipeline thread before the next frame, like the processor:
+    /// the NCNN CPU net uses the new count at once, a TFLite model uses it when it next loads,
+    /// and a line saying what was set goes to the session log.
+    void setCpuThreads(int value) { cpuThreads_.store(value, std::memory_order_relaxed); }
     /// The player's exclusion zone: detections whose box centre sits in a place the player marked
     /// on the screen are left out before they reach the tracker. Thread safe; the text is only
     /// re-read when it changes, so calling it every frame costs one string comparison. A zone
@@ -209,6 +216,9 @@ private:
     /// Puts the model on the processor the player chose (or the one Automatic picks) and writes a
     /// session-log line saying which and why. Pipeline thread only.
     void applyProcessor(Processor processor);
+    /// Hands the player's CPU thread count to the detectors and writes it to the session log,
+    /// so an exported log says which count its numbers were measured with. Pipeline thread only.
+    void applyCpuThreads(int threads);
     /// The TFLite detector in use: the LiteRT GPU one when the gate picked
     /// it, else the CPU one.
     Detector* activeTfliteDetector();
@@ -284,6 +294,8 @@ private:
     std::atomic<bool> ignoreTeammates_{true};
     std::atomic<int> processor_{0};        ///< The player's processor setting, as set; see setProcessor().
     Processor appliedProcessor_ = Processor::kAuto;   ///< The setting the backend was last chosen for. Pipeline thread only.
+    std::atomic<int> cpuThreads_{0};       ///< The player's CPU thread setting, as set; see setCpuThreads().
+    int appliedCpuThreads_ = -1;           ///< The thread setting the detectors were last given. Pipeline thread only.
     GateVerdict tfliteVerdict_;            ///< What the last TFLite backend choice decided, and why. Pipeline thread only.
     std::atomic<bool> exclusionZoneEnabled_{false};
     /// The marked places, as parsed from the settings text. Guarded by exclusionMutex_: the UI
@@ -334,6 +346,8 @@ private:
 
     std::atomic<float> inferenceMs_{0.0f};
     std::atomic<float> frameAgeMs_{0.0f};
+    std::atomic<float> worstFrameAgeMs_{0.0f};   ///< The oldest frame result since the last stats line.
+    std::atomic<float> worstGapMs_{0.0f};        ///< The longest wait between two results since the last stats line.
     std::atomic<float> copyMs_{0.0f};
     std::atomic<float> waitMs_{0.0f};
     std::atomic<float> teammateMs_{0.0f};  ///< Time the teammate-marker check took on a frame, smoothed.

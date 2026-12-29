@@ -103,6 +103,14 @@ public:
     /// Lowest score worth reporting; weaker candidates are dropped while decoding. Thread safe.
     void setMinScore(float score) { minScore_.store(score, std::memory_order_relaxed); }
 
+    /**
+     * Sets the player's CPU thread choice: 0 automatic, else an exact count for the CPU net.
+     * Used when the model loads, and, while a model is loaded, from the next frame on: every
+     * inference builds a fresh extractor from the net's options, so nothing has to load again.
+     * Call on the thread that runs detect(), like chooseBackend().
+     */
+    void setCpuThreads(int threads);
+
     /// Width and height of the network input, in pixels.
     int inputSize() const { return inputSize_; }
 
@@ -119,6 +127,8 @@ public:
     const char* backendName() const { return backend_ == Backend::kVulkan ? "GPU (Vulkan)" : "CPU"; }
 
 private:
+    /// The CPU net's thread count under the player's choice: the exact count, or the automatic one.
+    int resolvedCpuThreads() const;
     bool loadNet(ncnn::Net& net, const char* paramPath, const char* binPath) const;
     bool runOnce(ncnn::Net& net, const ncnn::Mat& input, ncnn::Mat& output) const;
     bool probeOutput(ncnn::Net& net);
@@ -155,6 +165,7 @@ private:
     int inputIndex_ = 0;
     int outputIndex_ = 0;
     int inputSize_ = 0;
+    int cpuThreads_ = 0;   ///< The player's CPU thread choice: 0 automatic, else an exact count.
     std::string paramPath_;
     std::string binPath_;
     ModelProfile profile_;
