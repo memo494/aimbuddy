@@ -1007,12 +1007,24 @@ void DetectionPipeline::run() {
         }
 
         const int64_t arrivedNs = steadyNowNs();
+        // Whether the player is looking through a scope, as the camera motion state estimates
+        // it. The two filters below read it in opposite directions — the own-character rule
+        // stands down while scoped, the exclusion zone does not — because the state is only an
+        // estimate: an OR of the picture probe and the scope-button toggle, with no staleness
+        // bound, so one missed scope-close from either signal leaves it up with the character
+        // back on the screen. Each filter's comment says what that means for it.
+        const bool scoped = cameraMotion_ != nullptr && cameraMotion_->isScoped();
         // The player's own character stands low centre on the screen; a model without an ignore
         // class reports it as an enemy, and the aim would lock onto it. Detections in that place
         // never reach the tracker, so a track never forms there — and the moment a real enemy
         // walks out of the place its detections reach the tracker and it confirms normally.
         // Skipped when the screen size is not known yet: with no fractions, nothing is suppressed.
-        if (ignoreOwnCharacter_.load(std::memory_order_relaxed) && suppressOwnCharacter_) {
+        // Also skipped while scoped: a scoped view shows none of the own character, so anything
+        // standing in that band then is a real enemy — a head just below the crosshair above
+        // all — and dropping it would hide the very target the player is aiming at. A scoped
+        // state that went stale is not left unguarded by this: the exclusion zone below now
+        // runs while scoped too, so the player's own drawn zone still covers the character.
+        if (ignoreOwnCharacter_.load(std::memory_order_relaxed) && suppressOwnCharacter_ && !scoped) {
             const CaptureGeometry geometry = capture_.geometry();
             if (geometry.isValid()) {
                 int kept = 0;
@@ -1030,11 +1042,13 @@ void DetectionPipeline::run() {
         // A place the player marked on the screen: detections whose box centre sits in it never
         // reach the tracker. The boxes are already in screen pixels, so the rule behaves the
         // same whether the detector looked at the whole screen or a scoped region of it.
-        // Skipped when the screen size is not known yet, as above, and while the player looks through a
-        // scope: the own character the zone is drawn over is not on the screen then, and the zone would
-        // only hide real enemies under the crosshair.
-        const bool scoped = cameraMotion_ != nullptr && cameraMotion_->isScoped();
-        if (exclusionZoneEnabled_.load(std::memory_order_relaxed) && !scoped) {
+        // Skipped when the screen size is not known yet, as above. It runs while scoped too:
+        // until now the scoped state switched it off, on the reasoning that the own character
+        // the zone is drawn over is not on the screen then — but that state is only an
+        // estimate, and one missed scope-close from either of its signals would leave the
+        // zone off with the character back on the screen and nothing protecting it. The zone
+        // is the player's own drawing over the character's place; it stays on.
+        if (exclusionZoneEnabled_.load(std::memory_order_relaxed)) {
             const CaptureGeometry geometry = capture_.geometry();
             std::lock_guard<std::mutex> lock(exclusionMutex_);
             if (geometry.isValid() && exclusionZoneCount_ > 0) {
